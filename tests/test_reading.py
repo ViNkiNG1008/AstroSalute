@@ -1,0 +1,139 @@
+"""Tests for the AI reading module. No real API calls: a fake client records the request."""
+
+import unittest
+from datetime import date, datetime, timezone
+from types import SimpleNamespace
+
+from jyotish.chart import compute_chart
+from jyotish.reading import (
+    GROQ_DEFAULT_MODEL, MODEL, ReadingRefused, build_system_prompt, build_user_message, load_rules,
+    stream_groq_reading, stream_reading,
+)
+
+CHART = compute_chart(datetime(2000, 1, 1, 12, 0, tzinfo=timezone.utc), 28.6139, 77.2090).to_dict()
+
+
+class FakeStream:
+    def __init__(self, chunks, stop_reason):
+        self.text_stream = iter(chunks)
+        self._final = SimpleNamespace(stop_reason=stop_reason)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def get_final_message(self):
+        return self._final
+
+
+class FakeClient:
+    def __init__(self, chunks=("Hello ", "world"), stop_reason="end_turn"):
+        self.request = None
+        self._stream = FakeStream(chunks, stop_reason)
+        self.beta = SimpleNamespace(messages=SimpleNamespace(stream=self._record))
+
+    def _record(self, **kwargs):
+        self.request = kwargs
+        return self._stream
+
+
+class PromptTests(unittest.TestCase):
+    def test_system_prompt_contains_rules(self):
+        prompt = build_system_prompt()
+        self.assertIn("<interpretation_rules>", prompt)
+        self.assertIn("Kendras (1, 4, 7, 10)", prompt)
+        self.assertEqual(prompt, build_system_prompt(load_rules()))
+
+    def test_rules_with_braces_do_not_break_the_prompt(self):
+        self.assertIn("{odd} rule", build_system_prompt("A {odd} rule"))
+
+    def test_user_message_carries_chart_topic_language_and_date(self):
+        msg = build_user_message(CHART, "career", "Hindi", today=date(2026, 12, 7))
+        self.assertIn("Today's date: 2026-12-07", msg)
+        self.assertIn("Topic: Career and work", msg)
+        self.assertIn("Devanagari", msg)
+        self.assertIn('"divisional_charts"', msg)
+
+    def test_own_question_requires_text(self):
+        with self.assertRaises(ValueError):
+            build_user_message(CHART, "question", "English", question="  ")
+        msg = build_user_message(CHART, "question", "English", question="Job or business?")
+        self.assertIn("Job or business?", msg)
+
+    def test_unknown_topic_or_language_rejected(self):
+        with self.assertRaises(ValueError):
+            build_user_message(CHART, "lottery", "English")
+        with self.assertRaises(ValueError):
+            build_user_message(CHART, "career", "Klingon")
+
+
+class StreamTests(unittest.TestCase):
+    def test_streams_text_and_sends_expected_request(self):
+        client = FakeClient()
+        text = "".join(stream_reading(client, CHART, "personality", "English"))
+        self.assertEqual(text, "Hello world")
+        req = client.request
+        self.assertEqual(req["model"], MODEL)
+        self.assertEqual(req["fallbacks"], "default")
+        self.assertIn("server-side-fallback-2026-07-01", req["betas"])
+        self.assertEqual(req["system"][0]["cache_control"], {"type": "ephemeral"})
+        self.assertIn("<chart>", req["messages"][0]["content"])
+        self.assertNotIn("thinking", req)  # Opus 5.5 always thinks; only effort is set
+
+    def test_refusal_raises(self):
+        client = FakeClient(chunks=(), stop_reason="refusal")
+        with self.assertRaises(ReadingRefused):
+            "".join(stream_reading(client, CHART, "career", "English"))
+
+    def test_truncation_is_marked(self):
+        client = FakeClient(chunks=("Partial",), stop_reason="max_tokens")
+        text = "".join(stream_reading(client, CHART, "career", "English"))
+        self.assertIn("cut off", text)
+
+
+def groq_chunk(content=None, finish_reason=None):
+    delta = SimpleNamespace(content=content)
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)])
+
+
+class FakeGroqClient:
+    def __init__(self, chunks):
+        self.request = None
+        self._chunks = chunks
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._record))
+
+    def _record(self, **kwargs):
+        self.request = kwargs
+        return iter(self._chunks)
+
+
+class GroqStreamTests(unittest.TestCase):
+    def test_streams_text_with_same_prompt(self):
+        client = FakeGroqClient([
+            groq_chunk("Namaste "), groq_chunk(None), SimpleNamespace(choices=[]),
+            groq_chunk("ji"), groq_chunk(None, finish_reason="stop"),
+        ])
+        text = "".join(stream_groq_reading(client, CHART, "career", "Hindi"))
+        self.assertEqual(text, "Namaste ji")
+        req = client.request
+        self.assertEqual(req["model"], GROQ_DEFAULT_MODEL)
+        self.assertTrue(req["stream"])
+        self.assertEqual(req["messages"][0], {"role": "system", "content": build_system_prompt()})
+        self.assertIn("<chart>", req["messages"][1]["content"])
+        self.assertFalse(req["include_reasoning"])  # gpt-oss: hide its reasoning
+
+    def test_non_reasoning_model_gets_no_reasoning_params(self):
+        client = FakeGroqClient([groq_chunk("ok", finish_reason="stop")])
+        "".join(stream_groq_reading(client, CHART, "career", "English", model="llama-3.3-70b-versatile"))
+        self.assertNotIn("include_reasoning", client.request)
+        self.assertNotIn("reasoning_effort", client.request)
+
+    def test_truncation_is_marked(self):
+        client = FakeGroqClient([groq_chunk("Partial", finish_reason="length")])
+        self.assertIn("cut off", "".join(stream_groq_reading(client, CHART, "career", "English")))
+
+
+if __name__ == "__main__":
+    unittest.main()

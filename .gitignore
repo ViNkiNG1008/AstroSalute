@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+
+# Never commit secrets (passwords, LLM API keys)
+.streamlit/secrets.toml
+.env
+
+# Local Claude Code settings
+.claude/
