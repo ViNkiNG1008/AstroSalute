@@ -161,8 +161,10 @@ class PlanetStrength:
     house: int = 0
 
     def to_dict(self) -> dict:
-        return {"label": self.label, "score": self.score, "house": self.house,
-                "house_type": house_types(self.house), "why": self.reasons}
+        # The AI gets the reasons in words; the points arithmetic stays in the app's table.
+        factors = [r.split(" ", 1)[1] if r[:1] in "+-" else r for r in self.reasons]
+        return {"label": self.label, "house": self.house, "house_type": house_types(self.house),
+                "factors": factors}
 
 
 @dataclass
@@ -240,7 +242,8 @@ def planet_strength(chart: Chart, p: PlanetPosition, d9_dignity: str | None, var
     if p.dignity == "debilitated" and neecha_bhanga(chart, p):
         parts.append((pts["debilitation cancelled"], "debilitation cancelled (neecha bhanga)"))
     if p.house in KENDRAS or p.house in TRIKONAS:
-        parts.append((pts["kendra or trikona"], f"in the {nth(p.house)} house (kendra/trikona)"))
+        kinds = " and ".join(t for t in house_types(p.house) if t in ("kendra", "trikona"))
+        parts.append((pts["kendra or trikona"], f"in the {nth(p.house)} house ({kinds})"))
     elif p.house in DUSTHANAS:
         parts.append((pts["dusthana"], f"in the {nth(p.house)} house (dusthana)"))
     combust = is_combust(chart, p)

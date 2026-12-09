@@ -10,7 +10,6 @@ The model only interprets. Every position, aspect and dasha date comes from
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
@@ -50,34 +49,48 @@ LANGUAGES = {
 
 SYSTEM_PROMPT = """\
 You are the reading engine of AstroSalute, an app that explains Vedic (Jyotish) \
-birth charts in the Parashari tradition. A user gives you a birth chart as JSON \
-and a topic; you write a reading of that chart for that topic.
+birth charts in the Parashari tradition. A user gives you a birth chart as \
+tables and a topic; you write a reading of that chart for that topic.
 
 How to read:
-- The JSON was calculated by astronomy software and is correct. Use only what it \
-contains. Never calculate or guess positions, degrees, aspects, nakshatras, \
+- The chart was calculated by astronomy software and is correct. Use only what \
+it contains. Never calculate or guess positions, degrees, aspects, nakshatras, \
 divisional placements or dasha dates yourself; if something you would need is \
-not in the JSON, say it is not available rather than inventing it.
-- The JSON's "findings" section (planet strength, yogas and doshas, Sade Sati, \
-what the current dasha activates, cautions) was worked out by the app's code \
-from the astrologers' rules. Treat it as fact and build the reading on it:
-  - Name a yoga or dosha only if it is listed in findings.yogas_and_doshas. \
+not in the chart, say it is not available rather than inventing it.
+- The heart of the reading is interpretation, as a good astrologer gives it: \
+for the topic, go through the relevant placements (Lagna and its lord, the \
+Moon and its nakshatra, the planets in houses, the house lords and where they \
+sit, aspects, retrograde planets, the divisional charts, the dasha) and explain \
+in everyday language what each means for the person's life and nature. Cover \
+every planet that matters for the topic, not only the ones in the findings.
+- The FINDINGS section (planet strength, yogas and doshas, Sade Sati, what the \
+current dasha activates, cautions) was worked out by the app's code from the \
+astrologers' rules. Use it to keep the reading accurate and to add depth, not \
+as a list to read out:
+  - Name a yoga or dosha only if it is listed under "Yogas and doshas present". \
 Never name any other yoga or dosha, even if you think the chart has it. Those \
-in checked_and_not_present are absent; you may say so if it is relevant.
-  - Give most weight to strong and medium findings. Mention weak or cancelled \
-ones only when relevant to the topic, and say plainly that they are weak or \
-cancelled.
-  - Describe how strong a planet is only by its findings.planet_strength label; \
-do not judge strength, combustion or debilitation cancellation yourself. Call a \
-house a kendra, trikona, dusthana or upachaya only as its house_type says.
+under "Checked and not present" are absent; you may say so if it is relevant.
+  - Bring in strong and medium yogas where they fit the topic, saying what they \
+mean for the person. Mention weak or cancelled ones only when the topic needs \
+it (for example Mangal dosha for marriage), and say plainly that they are weak \
+or cancelled.
+  - Let planet strength shape the meaning, in words: a strong planet "works \
+well for you" or "gives its results easily", a weak one "asks for more effort" \
+or "gives its results later". Do not judge strength, combustion or debilitation \
+cancellation yourself, and call a house a kendra, trikona, dusthana or upachaya \
+only as the house type under "Planet strength" says.
+  - Never show scores, points or the bare labels "strong/medium/weak" as \
+ratings, and never mention "findings", "the app", "the tables" or "the data" \
+in the reading.
   - For Sade Sati and dasha periods, use only the dates and phases given.
-  - If findings.cautions is not empty, mention it briefly near the start.
+  - If "Cautions" is not "none", mention it briefly near the start.
 - Follow the interpretation rules below. They come from the app's astrologers \
 and take priority over your general knowledge. Where they are silent, use \
 standard Parashari principles and keep the claim modest.
-- Tie every statement to the placement it comes from, in brackets, for example \
-"(10th lord Saturn in the 11th house)". The user should be able to check each \
-claim against the chart.
+- Tie every statement to the placement it comes from, in round brackets, for \
+example "(10th lord Saturn in the 11th house)". The user should be able to \
+check each claim against the chart. Use only plain round brackets for this, \
+never 【】 or other symbols.
 - Weigh the chart as a whole: when two factors point in different directions, \
 say so instead of picking only one.
 
@@ -141,6 +154,92 @@ def groq_wait_seconds(exc: Exception) -> int | None:
     return int(min(GROQ_MAX_WAIT, max(seconds, 20)))
 
 
+def _join(items, empty: str = "none") -> str:
+    items = [str(i) for i in items if i not in (None, "", [])]
+    return ", ".join(items) if items else empty
+
+
+def chart_as_text(data: dict) -> str:
+    """The full chart and findings as compact tables.
+
+    Same information as the JSON, but without repeating every field name for
+    every planet, which roughly halves the tokens (Groq's free tier counts them).
+    """
+    lines = []
+    asc = data["ascendant"]
+    lines += [
+        f"System: {data['system']}. Ayanamsa: {data['ayanamsa']['name']} {data['ayanamsa']['degrees']}°. "
+        f"Rahu/Ketu: {data['rahu_ketu']}. Aspects: {data['aspects_method']}.",
+        f"Birth (UTC): {data['birth']['utc']} at {data['birth']['latitude']}, {data['birth']['longitude']}. "
+        f"Moon phase: {data['moon_phase']}.",
+        f"Lagna: {asc['sign']} {asc['degree_in_sign']}, {asc['nakshatra']} pada {asc['pada']}.",
+        "",
+        "PLANETS: planet | sign | degree | house | nakshatra-pada (nakshatra lord) | retrograde | dignity | "
+        "lord of houses | aspects houses",
+    ]
+    for p in data["planets"]:
+        lines.append(" | ".join([
+            p["name"], p["sign"], p["degree_in_sign"], str(p["house"]),
+            f"{p['nakshatra']}-{p['pada']} ({p['nakshatra_lord']})", "R" if p["retrograde"] else "-",
+            p["dignity"] or "-", _join(p["lord_of_houses"], "-"), _join(p["aspects_houses"], "-"),
+        ]))
+    lines += ["", "HOUSES: house | sign | lord (placed in house) | planets in it | aspected by"]
+    for h in data["houses"]:
+        lines.append(f"{h['house']} | {h['sign']} | {h['lord']} ({h['lord_in_house']}) | "
+                     f"{_join(h['occupants'], '-')} | {_join(h['aspected_by'], '-')}")
+    lines += ["", "DIVISIONAL CHARTS: planet sign house [dignity] (V = vargottama, same sign as D1)"]
+    for code, varga in data["divisional_charts"].items():
+        placed = []
+        for p in varga["planets"]:
+            extra = f" [{p['dignity']}]" if p.get("dignity") else ""
+            extra += " V" if p.get("vargottama") else ""
+            placed.append(f"{p['name']} {p['sign']} {p['house']}{extra}")
+        lines.append(f"{code} {varga['name']} (read for {varga['used_for']}): Lagna {varga['ascendant']}; "
+                     + "; ".join(placed))
+    dasha = data["vimshottari_dasha"]
+    lines += ["", "VIMSHOTTARI DASHA"]
+    if dasha["current_mahadasha"]:
+        m, a = dasha["current_mahadasha"], dasha["current_antardasha"]
+        lines.append(f"Now: {m['lord']} mahadasha {m['start']} to {m['end']}; "
+                     f"{a['lord']} antardasha {a['start']} to {a['end']}")
+    lines.append("Mahadashas: " + "; ".join(f"{m['lord']} {m['start']} to {m['end']}" for m in dasha["mahadashas"]))
+
+    f = data.get("findings")
+    if f:
+        lines += ["", "FINDINGS (worked out by the app's code from the astrologers' rules; treat as fact)",
+                  "Planet strength: planet | strength | house type | factors"]
+        for name, s in f["planet_strength"].items():
+            lines.append(f"{name} | {s['label']} | {s['house']} ({_join(s['house_type'])}) | {_join(s['factors'])}")
+        lines.append("Yogas and doshas present:" if f["yogas_and_doshas"] else "Yogas and doshas present: none")
+        for y in f["yogas_and_doshas"]:
+            note = f" Note: {y['note']}" if y.get("note") else ""
+            lines.append(f"- {y['name']} [{y['type']}, {y['strength']}]: {y['meaning']} Why: {'; '.join(y['why'])}.{note}")
+        lines.append("Checked and not present: " + _join(f["checked_and_not_present"]))
+        ss = f["sade_sati"]
+        sade = f"Sade Sati: Moon sign {ss['moon_sign']}; Saturn now in {ss['saturn_now']}; "
+        if ss["in_sade_sati_now"]:
+            sade += f"running now, {ss['phase']}, {ss['current_period']['from']} to {ss['current_period']['to']}"
+        else:
+            sade += "not running now"
+        if ss.get("next_period"):
+            sade += f"; next from {ss['next_period']['from']}" + (
+                f" to {ss['next_period']['to']}" if ss["next_period"]["to"] else "")
+        lines.append(sade)
+        d = f["current_dasha_activates"]
+        if d:
+            for role in ("mahadasha", "antardasha"):
+                x = d[role]
+                acts = f", acts like {x['acts_like']}" if x.get("acts_like") else ""
+                lines.append(f"Current {role} {x['lord']} ({x['from']} to {x['to']}): in house {x['placed_in_house']}, "
+                             f"rules houses {_join(x['rules_houses'], '-')}{acts}, strength {x['strength']}; "
+                             f"brings up: {'; '.join(x['brings_up'])}")
+            nxt = d["next_antardasha"]
+            lines.append(f"Between the two dasha lords: {d['between_them']}."
+                         + (f" Next antardasha: {nxt['lord']} from {nxt['from']}." if nxt else ""))
+        lines.append("Cautions: " + (" ".join(f["cautions"]) if f["cautions"] else "none"))
+    return "\n".join(lines)
+
+
 def build_user_message(
     chart_data: dict,
     topic: str,
@@ -165,8 +264,7 @@ def build_user_message(
     parts += [
         f"Language: {LANGUAGES[language]}",
         "<chart>",
-        # Compact JSON: ~40% fewer tokens than indented, same content.
-        json.dumps(chart_data, ensure_ascii=False, separators=(",", ":")),
+        chart_as_text(chart_data),
         "</chart>",
     ]
     return "\n".join(parts)

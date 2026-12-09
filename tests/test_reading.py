@@ -58,18 +58,38 @@ class PromptTests(unittest.TestCase):
         self.assertIn("Today's date: 2026-12-07", msg)
         self.assertIn("Topic: Career and work", msg)
         self.assertIn("Devanagari", msg)
-        self.assertIn('"divisional_charts"', msg)
+        self.assertIn("DIVISIONAL CHARTS", msg)
+        self.assertIn("\nD10 Dasamsa", msg)
 
     def test_every_topic_gets_the_full_chart(self):
         from jyotish.analysis import reading_data
         full = reading_data(compute_chart(datetime(2003, 8, 16, 0, 45, tzinfo=timezone.utc), 25.76, 84.15),
                             datetime(2026, 12, 10, tzinfo=timezone.utc))
         for topic in ("personality", "career", "marriage", "current_period"):
-            sent = json.loads(build_user_message(full, topic, "English").split("<chart>\n")[1].split("\n</chart>")[0])
-            self.assertEqual(sent, full)
-            self.assertEqual(list(sent["divisional_charts"]), ["D2", "D4", "D9", "D10"])
-            self.assertEqual(len(sent["vimshottari_dasha"]["mahadashas"]), 9)
-            self.assertIn("why", next(iter(sent["findings"]["planet_strength"].values())))
+            sent = build_user_message(full, topic, "English")
+            # Every planet, house, divisional chart, mahadasha and finding is in the tables.
+            for p in full["planets"]:
+                self.assertIn(f"\n{p['name']} | {p['sign']} | {p['degree_in_sign']} | {p['house']} |", sent)
+            for h in full["houses"]:
+                self.assertIn(f"\n{h['house']} | {h['sign']} | {h['lord']} ({h['lord_in_house']})", sent)
+            for code in ("D2", "D4", "D9", "D10"):
+                self.assertIn(f"\n{code} ", sent)
+            for m in full["vimshottari_dasha"]["mahadashas"]:
+                self.assertIn(f"{m['lord']} {m['start']} to {m['end']}", sent)
+            for y in full["findings"]["yogas_and_doshas"]:
+                self.assertIn(f"- {y['name']} [", sent)
+            self.assertIn("Sade Sati:", sent)
+            strength = next(iter(full["findings"]["planet_strength"].values()))
+            self.assertNotIn("score", strength)  # points stay in the app, not in the reading
+            self.assertFalse(any(f[:1] in "+-" for f in strength["factors"]))
+            # Tables, not JSON: much smaller for Groq's per-minute limit.
+            self.assertLess(len(sent), 0.75 * len(json.dumps(full, ensure_ascii=False, separators=(",", ":"))) + 600)
+
+    def test_prompt_puts_interpretation_first(self):
+        prompt = build_system_prompt()
+        self.assertIn("The heart of the reading is interpretation", prompt)
+        self.assertIn("Never show scores", prompt)
+        self.assertIn("never 【】", prompt)
 
 
 class GroqWaitTests(unittest.TestCase):

@@ -581,7 +581,10 @@ def reading_section(chart: Chart) -> None:
     except (anthropic.APIConnectionError, groq.APIConnectionError):
         st.error("Could not reach the AI service. Check the internet connection and try again.")
     except (anthropic.APIStatusError, groq.APIStatusError) as exc:
-        if exc.status_code == 413:
+        if "credit balance" in str(exc).lower():
+            st.error("Your Claude account has no credits left (the free evaluation plan starts at zero). "
+                     "Buy credits at platform.claude.com under Billing, or choose Groq above.")
+        elif exc.status_code == 413:
             st.error("The AI service is still busy after waiting (Groq's free tier allows about 8,000 tokens "
                      "per minute). Try again in a minute.")
         else:
