@@ -41,6 +41,7 @@ MISSING_KEY_HELP = {
 
 STEPS = ["details", "choice", "charts", "reading"]
 PROGRESS = [("Details", {"details"}), ("Charts", {"choice", "charts"}), ("AI reading", {"reading"})]
+NAV_TARGETS = ["details", "charts", "reading"]  # where clicking each progress circle goes
 
 # Birth-detail form fields and their starting values.
 FORM_DEFAULTS = {
@@ -64,14 +65,17 @@ PAGE_CSS = """
 @media (prefers-reduced-motion: reduce) { [class*="st-key-step-"] { animation: none !important; } }
 [data-testid="stMain"] { overflow-x: hidden; }
 
-.as-progress { display: flex; align-items: center; gap: 10px; margin: 4px 0 22px; flex-wrap: wrap; }
-.as-dot { display: flex; align-items: center; gap: 8px; font-size: 0.92rem; opacity: 0.45; }
-.as-dot b { width: 26px; height: 26px; border-radius: 50%; display: inline-flex; align-items: center;
-            justify-content: center; border: 2px solid currentColor; font-size: 0.8rem; }
-.as-dot.done { opacity: 0.8; }
-.as-dot.now { opacity: 1; font-weight: 600; }
-.as-dot.now b { background: #ff4b4b; border-color: #ff4b4b; color: #fff; }
-.as-line { flex: 0 1 48px; height: 2px; background: currentColor; opacity: 0.2; }
+/* Progress bar: three clickable steps joined by lines. */
+.st-key-as-progress { margin: 4px 0 18px; }
+.as-line { height: 2px; background: currentColor; opacity: 0.25; border-radius: 1px; }
+.st-key-as-progress [data-testid="stMarkdownContainer"] { margin-bottom: 0 !important; }
+[class*="st-key-nav-"] button { padding: 4px 8px; min-height: 0; border-radius: 8px; }
+[class*="st-key-nav-"] button p { font-size: 1rem; }
+[class*="st-key-nav-"] button:not(:disabled) { cursor: pointer; }
+[class*="st-key-nav-"] button:not(:disabled):hover { background: rgba(255, 75, 75, 0.12); }
+[class*="st-key-nav-"][class*="-now"] button p { color: #ff4b4b; font-weight: 700; }
+[class*="st-key-nav-"][class*="-done"] button p { opacity: 0.85; }
+[class*="st-key-nav-"][class*="-todo"] button p { opacity: 0.6; }
 </style>
 """
 
@@ -155,16 +159,64 @@ def keep_form_values() -> None:
         st.session_state.f_place_choice = st.session_state.f_place_choice
 
 
+def inputs_from_form() -> dict | None:
+    """Birth details as typed on step 1 (works while step 1 is off screen). None if no place yet."""
+    s = st.session_state
+    if s.get("f_manual"):
+        latitude, longitude = s.f_lat, s.f_lon
+        place_label = f"{latitude:.4f}, {longitude:.4f}"
+    else:
+        query = (s.get("f_place_query") or "").strip()
+        if not query:
+            return None
+        try:
+            matches = cached_place_search(query)
+        except GeopyError:
+            return None
+        if not matches:
+            return None
+        index = s.get("f_place_choice", 0)
+        place = matches[index if index < len(matches) else 0]
+        latitude, longitude, place_label = place.latitude, place.longitude, place.name
+    return {
+        "name": s.f_name.strip(),
+        "local": datetime.combine(s.f_date, s.f_time),
+        "latitude": latitude,
+        "longitude": longitude,
+        "place_label": place_label,
+        "offset_hours": s.f_offset if s.f_override else None,
+    }
+
+
+def jump_to(target: str) -> None:
+    """Progress-circle callback. Leaving step 1 uses the details as currently typed."""
+    if st.session_state.get("step", "details") == "details" and target != "details":
+        collected = inputs_from_form()
+        if collected is None:
+            return
+        st.session_state.inputs = collected
+    go(target)
+
+
 def progress_bar(step: str) -> None:
+    """Clickable steps: ① Details ── ② Charts ── ③ AI reading."""
     current = next(i for i, (_, steps) in enumerate(PROGRESS) if step in steps)
-    parts = []
-    for i, (label, _) in enumerate(PROGRESS):
-        state = "now" if i == current else ("done" if i < current else "")
-        mark = "✓" if i < current else str(i + 1)
-        if i:
-            parts.append('<span class="as-line"></span>')
-        parts.append(f'<span class="as-dot {state}"><b>{mark}</b>{label}</span>')
-    st.markdown(f'<div class="as-progress">{"".join(parts)}</div>', unsafe_allow_html=True)
+    # Charts and reading need birth details: from the form on step 1, already saved elsewhere.
+    can_go_on = step != "details" or inputs_from_form() is not None
+    with st.container(key="as-progress", horizontal=True, vertical_alignment="center", gap="small"):
+        for i, (label, _) in enumerate(PROGRESS):
+            if i:
+                st.markdown('<div class="as-line"></div>', unsafe_allow_html=True, width=36)
+            state = "now" if i == current else ("done" if i < current else "todo")
+            target = NAV_TARGETS[i]
+            mark = "✓" if state == "done" else "①②③"[i]
+            action = {"on_click": jump_to, "args": (target,)} if step != target else {}
+            st.button(
+                f"{mark} {label}", key=f"nav-{target}-{state}", type="tertiary",
+                disabled=i > 0 and not can_go_on,
+                help=None if i == 0 or can_go_on else "Enter a birth place first",
+                **action,
+            )
 
 
 def scroll_to_top() -> None:
@@ -242,16 +294,7 @@ def details_step() -> None:
             override = st.checkbox("Use a fixed UTC offset instead of the automatic timezone", key="f_override")
             offset_hours = st.number_input("UTC offset in hours", -12.0, 14.0, key="f_offset", step=0.25)
 
-    collected = None
-    if latitude is not None:
-        collected = {
-            "name": st.session_state.f_name.strip(),
-            "local": datetime.combine(st.session_state.f_date, st.session_state.f_time),
-            "latitude": latitude,
-            "longitude": longitude,
-            "place_label": place_label,
-            "offset_hours": offset_hours if override else None,
-        }
+    collected = inputs_from_form() if latitude is not None else None
     st.button(
         "Next →", type="primary", key="next-details", disabled=collected is None,
         on_click=submit_details, args=(collected,),

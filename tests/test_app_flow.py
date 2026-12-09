@@ -70,6 +70,50 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.at.date_input(key="f_date").value, date(2003, 8, 16))
         self.assertAlmostEqual(self.at.number_input(key="f_lat").value, 25.3176)
 
+    def nav(self, target):
+        """The progress circle for a step (its key also carries its state)."""
+        return next(b for b in self.at.button if b.key and b.key.startswith(f"nav-{target}-"))
+
+    def click_nav(self, target):
+        self.nav(target).click().run()
+        self.assertFalse(self.at.exception, self.at.exception)
+
+    def test_progress_circles_locked_until_place_given(self):
+        self.assertTrue(self.nav("charts").disabled)
+        self.assertTrue(self.nav("reading").disabled)
+        self.assertFalse(self.nav("details").disabled)
+        self.fill_details()
+        self.assertFalse(self.nav("charts").disabled)
+        self.assertFalse(self.nav("reading").disabled)
+
+    def test_circles_jump_between_steps(self):
+        self.fill_details()
+        self.click("next-details")
+        self.click("choice-no")
+        self.assertIn("Step 3 · AI reading", text_of(self.at))
+        self.assertTrue(self.nav("details").key.endswith("-done"))
+        self.assertTrue(self.nav("reading").key.endswith("-now"))
+
+        self.click_nav("charts")  # back to the charts even after choosing "No"
+        self.assertIn("Birth charts · Asha", text_of(self.at))
+        self.assertEqual(self.at.session_state.anim, "back")
+
+        self.click_nav("details")
+        self.assertIn("Step 1 · Birth details", text_of(self.at))
+        self.assertEqual(self.at.text_input(key="f_name").value, "Asha")
+
+        self.click_nav("reading")
+        self.assertIn("Step 3 · AI reading", text_of(self.at))
+        self.assertEqual(self.at.session_state.anim, "fwd")
+
+    def test_jumping_from_step_one_uses_the_typed_details(self):
+        self.fill_details("Asha")
+        self.click("next-details")
+        self.click_nav("details")
+        self.at.text_input(key="f_name").set_value("Ravi").run()  # edited, Next not pressed
+        self.click_nav("charts")
+        self.assertIn("Birth charts · Ravi", text_of(self.at))
+
     def test_start_over_clears_everything(self):
         self.fill_details()
         self.click("next-details")
