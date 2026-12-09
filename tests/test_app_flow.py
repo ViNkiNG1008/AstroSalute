@@ -1,0 +1,82 @@
+"""Click through the step-by-step page flow headlessly (no network, no AI calls)."""
+
+import unittest
+from datetime import date, time
+
+from streamlit.testing.v1 import AppTest
+
+
+def text_of(at: AppTest) -> str:
+    return "\n".join(str(e.value) for e in [*at.markdown, *at.subheader, *at.caption])
+
+
+class FlowTests(unittest.TestCase):
+    def setUp(self):
+        self.at = AppTest.from_file("../app.py", default_timeout=30)
+        self.at.secrets["APP_PASSWORD"] = ""  # no password gate in tests
+        self.at.run()
+        self.assertFalse(self.at.exception)
+
+    def fill_details(self, name="Asha"):
+        at = self.at
+        at.text_input(key="f_name").set_value(name)
+        at.date_input(key="f_date").set_value(date(2003, 8, 16))
+        at.time_input(key="f_time").set_value(time(6, 1))
+        at.toggle(key="f_manual").set_value(True).run()
+        at.number_input(key="f_lat").set_value(25.3176)
+        at.number_input(key="f_lon").set_value(82.9739).run()
+
+    def click(self, key):
+        self.at.button(key=key).click().run()
+        self.assertFalse(self.at.exception, self.at.exception)
+
+    def test_next_disabled_until_place_given(self):
+        self.assertTrue(self.at.button(key="next-details").disabled)
+        self.fill_details()
+        self.assertFalse(self.at.button(key="next-details").disabled)
+
+    def test_yes_path_details_choice_charts_reading(self):
+        self.fill_details()
+        self.click("next-details")
+        self.assertIn("Would you like to see your birth charts?", text_of(self.at))
+        self.assertIn("Asha", text_of(self.at))
+
+        self.click("choice-yes")
+        self.assertIn("Birth charts · Asha", text_of(self.at))
+        self.assertTrue(any("Planets" in str(m.value) for m in self.at.markdown))
+
+        self.click("charts-next")
+        self.assertIn("Step 3 · AI reading", text_of(self.at))
+        self.click("reading-back")  # came via charts, so Back returns to charts
+        self.assertIn("Birth charts · Asha", text_of(self.at))
+
+    def test_no_path_skips_charts_but_can_open_them(self):
+        self.fill_details()
+        self.click("next-details")
+        self.click("choice-no")
+        self.assertIn("Step 3 · AI reading", text_of(self.at))
+        self.assertFalse(any("Planets" in str(m.value) for m in self.at.markdown))
+        self.click("reading-charts")
+        self.assertIn("Birth charts · Asha", text_of(self.at))
+
+    def test_edit_keeps_typed_values(self):
+        self.fill_details()
+        self.click("next-details")
+        self.click("edit-choice")
+        self.assertIn("Step 1 · Birth details", text_of(self.at))
+        self.assertEqual(self.at.text_input(key="f_name").value, "Asha")
+        self.assertEqual(self.at.date_input(key="f_date").value, date(2003, 8, 16))
+        self.assertAlmostEqual(self.at.number_input(key="f_lat").value, 25.3176)
+
+    def test_start_over_clears_everything(self):
+        self.fill_details()
+        self.click("next-details")
+        self.click("choice-no")
+        self.click("reading-restart")
+        self.assertIn("Step 1 · Birth details", text_of(self.at))
+        self.assertEqual(self.at.text_input(key="f_name").value, "")
+        self.assertTrue(self.at.button(key="next-details").disabled)
+
+
+if __name__ == "__main__":
+    unittest.main()

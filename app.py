@@ -1,4 +1,7 @@
-"""AstroSalute prototype: birth date, time and place in -> Vedic chart out.
+"""AstroSalute prototype: birth date, time and place in -> Vedic chart and AI reading out.
+
+The page is a step-by-step flow:
+  1. Details  ->  2. "See your charts?"  ->  charts (optional)  ->  3. AI reading
 
 Run locally:  streamlit run app.py
 """
@@ -31,8 +34,46 @@ MISSING_KEY_HELP = {
             "`.streamlit/secrets.toml` (or the app's Secrets on Streamlit Cloud), then restart the app.",
 }
 
+STEPS = ["details", "choice", "charts", "reading"]
+PROGRESS = [("Details", {"details"}), ("Charts", {"choice", "charts"}), ("AI reading", {"reading"})]
+
+# Birth-detail form fields and their starting values.
+FORM_DEFAULTS = {
+    "f_name": "",
+    "f_date": date(1990, 1, 1),
+    "f_time": time(12, 0),
+    "f_manual": False,
+    "f_lat": 28.6139,
+    "f_lon": 77.2090,
+    "f_place_query": "",
+    "f_override": False,
+    "f_offset": 5.5,
+}
+
+PAGE_CSS = """
+<style>
+@keyframes as-slide-fwd  { from { opacity: 0; transform: translateX(48px); }  to { opacity: 1; transform: none; } }
+@keyframes as-slide-back { from { opacity: 0; transform: translateX(-48px); } to { opacity: 1; transform: none; } }
+[class*="st-key-step-"][class*="-fwd"]  { animation: as-slide-fwd 0.45s cubic-bezier(.2,.7,.2,1) both; }
+[class*="st-key-step-"][class*="-back"] { animation: as-slide-back 0.45s cubic-bezier(.2,.7,.2,1) both; }
+@media (prefers-reduced-motion: reduce) { [class*="st-key-step-"] { animation: none !important; } }
+[data-testid="stMain"] { overflow-x: hidden; }
+
+.as-progress { display: flex; align-items: center; gap: 10px; margin: 4px 0 22px; flex-wrap: wrap; }
+.as-dot { display: flex; align-items: center; gap: 8px; font-size: 0.92rem; opacity: 0.45; }
+.as-dot b { width: 26px; height: 26px; border-radius: 50%; display: inline-flex; align-items: center;
+            justify-content: center; border: 2px solid currentColor; font-size: 0.8rem; }
+.as-dot.done { opacity: 0.8; }
+.as-dot.now { opacity: 1; font-weight: 600; }
+.as-dot.now b { background: #ff4b4b; border-color: #ff4b4b; color: #fff; }
+.as-line { flex: 0 1 48px; height: 2px; background: currentColor; opacity: 0.2; }
+</style>
+"""
+
 st.set_page_config(page_title="AstroSalute", layout="wide")
 
+
+# ---------------------------------------------------------------- helpers
 
 @st.cache_data(show_spinner="Looking up place...", ttl=24 * 3600)
 def cached_place_search(query: str) -> list[Place]:
@@ -59,91 +100,6 @@ def groq_client(api_key: str) -> groq.Groq:
     return groq.Groq(api_key=api_key)
 
 
-def reading_section(chart: Chart) -> None:
-    st.markdown("#### AI reading")
-    st.caption("Written by AI from the chart data above, following the rules in rules/jyotish_rules.md.")
-
-    groq_key, claude_key = secret("GROQ_API_KEY"), secret("ANTHROPIC_API_KEY")
-    providers = list(PROVIDERS)
-    default = providers.index("claude") if claude_key and not groq_key else providers.index("groq")
-    provider = st.radio("AI model", providers, index=default, format_func=PROVIDERS.get, horizontal=True)
-
-    left, right = st.columns([2, 1])
-    topic = left.selectbox("Topic", list(TOPICS), format_func=TOPICS.get)
-    language = right.radio("Language", list(LANGUAGES), horizontal=True)
-    question = ""
-    if topic == "question":
-        question = st.text_area("Your question", placeholder="e.g. Is business or a job better suited to me?")
-
-    # A saved reading is shown again only if nothing it depends on has changed.
-    key = (chart.birth_utc, chart.latitude, chart.longitude, chart.ayanamsa_name,
-           chart.node_type, provider, topic, language, question.strip())
-    clicked = st.button("Generate reading", disabled=topic == "question" and not question.strip())
-
-    if not clicked:
-        saved = st.session_state.get("reading")
-        if saved and saved["key"] == key:
-            st.markdown(saved["text"])
-        return
-    if provider == "groq" and not groq_key:
-        st.error(MISSING_KEY_HELP["groq"])
-        return
-
-    try:
-        with st.spinner("The AI is studying the chart..."):
-            if provider == "groq":
-                stream = stream_groq_reading(
-                    groq_client(groq_key), chart.to_dict(), topic, language, question,
-                    model=secret("GROQ_MODEL") or GROQ_DEFAULT_MODEL,
-                )
-            else:
-                stream = stream_reading(claude_client(claude_key), chart.to_dict(), topic, language, question)
-            first = next(stream, "")  # wait for the first words inside the spinner
-        text = st.write_stream(_prepend(first, stream))
-        st.session_state.reading = {"key": key, "text": text}
-    except ReadingRefused as exc:
-        st.warning(str(exc))
-    except (anthropic.AuthenticationError, groq.AuthenticationError):
-        env_name = "GROQ_API_KEY" if provider == "groq" else "ANTHROPIC_API_KEY"
-        st.error(f"The API key was rejected. Check {env_name} in .streamlit/secrets.toml.")
-    except (anthropic.RateLimitError, groq.RateLimitError):
-        st.error("The AI's usage limit was reached (on Groq's free tier this resets every minute "
-                 "and every day). Wait a minute and try again.")
-    except (anthropic.APIConnectionError, groq.APIConnectionError):
-        st.error("Could not reach the AI service. Check the internet connection and try again.")
-    except (anthropic.APIStatusError, groq.APIStatusError) as exc:
-        if exc.status_code == 413:
-            st.error("The request was too large for this model's limit. Try again in a minute, or use Claude.")
-        else:
-            st.error(f"The AI service returned an error ({exc.status_code}). Try again shortly.")
-    except TypeError as exc:  # the Claude SDK raises this when it finds no credential at all
-        if "authentication method" not in str(exc):
-            raise
-        st.error(MISSING_KEY_HELP["claude"])
-
-
-def _prepend(first: str, rest):
-    yield first
-    yield from rest
-
-
-def password_ok() -> bool:
-    """Gate the app behind APP_PASSWORD if one is set in Streamlit secrets."""
-    try:
-        expected = st.secrets.get("APP_PASSWORD")
-    except Exception:  # no secrets file at all
-        expected = None
-    if not expected or st.session_state.get("authenticated"):
-        return True
-    entered = st.text_input("Password", type="password")
-    if entered:
-        if hmac.compare_digest(entered, str(expected)):
-            st.session_state.authenticated = True
-            st.rerun()
-        st.error("Wrong password.")
-    return False
-
-
 def format_offset(delta: timedelta) -> str:
     minutes = int(delta.total_seconds() // 60)
     sign = "+" if minutes >= 0 else "-"
@@ -151,63 +107,155 @@ def format_offset(delta: timedelta) -> str:
     return f"UTC{sign}{h:02d}:{m:02d}"
 
 
-def input_form() -> None:
-    with st.sidebar:
-        st.header("Settings")
-        ayanamsa = st.selectbox("Ayanamsa", list(AYANAMSAS))
-        node_type = st.selectbox("Rahu / Ketu", list(NODE_TYPES))
+def password_ok() -> bool:
+    """Gate the app behind APP_PASSWORD if one is set in Streamlit secrets."""
+    expected = secret("APP_PASSWORD")
+    if not expected or st.session_state.get("authenticated"):
+        return True
+    entered = st.text_input("Password", type="password")
+    if entered:
+        if hmac.compare_digest(entered, expected):
+            st.session_state.authenticated = True
+            st.rerun()
+        st.error("Wrong password.")
+    return False
 
+
+# ---------------------------------------------------------------- navigation
+
+def go(step: str) -> None:
+    """Button callback: move to another step, sliding forward or back."""
+    current = st.session_state.get("step", "details")
+    st.session_state.anim = "back" if STEPS.index(step) < STEPS.index(current) else "fwd"
+    st.session_state.step = step
+    st.session_state.scroll_top = True
+    if step == "charts":
+        st.session_state.seen_charts = True
+
+
+def start_over() -> None:
+    for key in [*FORM_DEFAULTS, "f_place_choice", "inputs", "reading", "seen_charts"]:
+        st.session_state.pop(key, None)
+    go("details")
+
+
+def keep_form_values() -> None:
+    # Streamlit forgets a widget's value while that widget is off screen.
+    # Re-saving the values each run keeps what the user typed on step 1.
+    for key, default in FORM_DEFAULTS.items():
+        st.session_state[key] = st.session_state.get(key, default)
+    if "f_place_choice" in st.session_state:
+        st.session_state.f_place_choice = st.session_state.f_place_choice
+
+
+def progress_bar(step: str) -> None:
+    current = next(i for i, (_, steps) in enumerate(PROGRESS) if step in steps)
+    parts = []
+    for i, (label, _) in enumerate(PROGRESS):
+        state = "now" if i == current else ("done" if i < current else "")
+        mark = "✓" if i < current else str(i + 1)
+        if i:
+            parts.append('<span class="as-line"></span>')
+        parts.append(f'<span class="as-dot {state}"><b>{mark}</b>{label}</span>')
+    st.markdown(f'<div class="as-progress">{"".join(parts)}</div>', unsafe_allow_html=True)
+
+
+def scroll_to_top() -> None:
+    """After a step change, jump back to the top of the page (Streamlit keeps the old scroll position)."""
+    st.session_state.scroll_count = st.session_state.get("scroll_count", 0) + 1
+    # Fixed script written here (no user input), so running it in an iframe is safe.
+    st.iframe(
+        f"""<script>/* {st.session_state.scroll_count} */
+        const doc = window.parent.document;
+        const main = doc.querySelector('[data-testid="stMain"]') || doc.querySelector('section.main');
+        if (main) main.scrollTo({{top: 0, behavior: 'smooth'}});
+        window.parent.scrollTo({{top: 0, behavior: 'smooth'}});
+        </script>""",
+        height=1,
+    )
+
+
+def details_summary(inputs: dict, step: str) -> None:
+    with st.container(border=True, horizontal=True, vertical_alignment="center", gap="medium"):
+        st.markdown(
+            f"**{inputs['name'] or 'Unnamed'}** · {inputs['local']:%d %b %Y, %H:%M} · {inputs['place_label']}",
+            width="stretch",
+        )
+        st.button("Edit", key=f"edit-{step}", on_click=go, args=("details",))
+
+
+# ---------------------------------------------------------------- step 1: details
+
+def submit_details(collected: dict) -> None:
+    st.session_state.inputs = collected
+    go("choice")
+
+
+def details_step() -> None:
+    st.subheader("Step 1 · Birth details")
     left, right = st.columns(2)
     with left:
-        name = st.text_input("Name", help="Only a label. It is not used in the calculation.")
-        birth_date = st.date_input(
-            "Birth date", value=date(1990, 1, 1), min_value=date(1900, 1, 1),
-            max_value=date.today(), format="DD/MM/YYYY",
+        st.text_input("Name", key="f_name", help="Only a label. It is not used in the calculation.")
+        st.date_input(
+            "Birth date", key="f_date", min_value=date(1900, 1, 1), max_value=date.today(), format="DD/MM/YYYY",
         )
-        birth_time = st.time_input("Birth time (local, 24-hour)", value=time(12, 0), step=60)
+        st.time_input("Birth time (local, 24-hour)", key="f_time", step=60)
     with right:
-        manual = st.toggle("Enter coordinates manually")
+        manual = st.toggle("Enter coordinates manually", key="f_manual")
         latitude = longitude = None
         place_label = ""
         if manual:
-            latitude = st.number_input("Latitude (north +)", -90.0, 90.0, 28.6139, format="%.4f")
-            longitude = st.number_input("Longitude (east +)", -180.0, 180.0, 77.2090, format="%.4f")
+            latitude = st.number_input("Latitude (north +)", -90.0, 90.0, key="f_lat", format="%.4f")
+            longitude = st.number_input("Longitude (east +)", -180.0, 180.0, key="f_lon", format="%.4f")
             place_label = f"{latitude:.4f}, {longitude:.4f}"
         else:
-            query = st.text_input("Birth place", placeholder="e.g. Varanasi, Uttar Pradesh")
-            if query.strip():
+            query = st.text_input(
+                "Birth place", key="f_place_query", placeholder="e.g. Varanasi, Uttar Pradesh",
+                on_change=lambda: st.session_state.pop("f_place_choice", None),
+            ).strip()
+            if query:
                 try:
-                    matches = cached_place_search(query.strip())
+                    matches = cached_place_search(query)
                 except GeopyError as exc:
                     matches = []
                     st.error(f"Place lookup failed ({exc}). Try again or enter coordinates manually.")
                 if matches:
+                    if st.session_state.get("f_place_choice", 0) >= len(matches):
+                        st.session_state.f_place_choice = 0
                     choice = st.selectbox(
-                        "Matching places", range(len(matches)), format_func=lambda i: matches[i].name
+                        "Matching places", range(len(matches)), key="f_place_choice",
+                        format_func=lambda i: matches[i].name,
                     )
                     place = matches[choice]
                     latitude, longitude, place_label = place.latitude, place.longitude, place.name
-                elif query.strip():
+                else:
                     st.warning("No place found. Add the district or state, or enter coordinates manually.")
 
         with st.expander("Timezone override (for old or unusual birth records)"):
-            override = st.checkbox("Use a fixed UTC offset instead of the automatic timezone")
-            offset_hours = st.number_input("UTC offset in hours", -12.0, 14.0, 5.5, step=0.25)
+            override = st.checkbox("Use a fixed UTC offset instead of the automatic timezone", key="f_override")
+            offset_hours = st.number_input("UTC offset in hours", -12.0, 14.0, key="f_offset", step=0.25)
 
-    if st.button("Calculate chart", type="primary", disabled=latitude is None):
-        st.session_state.inputs = {
-            "name": name.strip(),
-            "local": datetime.combine(birth_date, birth_time),
+    collected = None
+    if latitude is not None:
+        collected = {
+            "name": st.session_state.f_name.strip(),
+            "local": datetime.combine(st.session_state.f_date, st.session_state.f_time),
             "latitude": latitude,
             "longitude": longitude,
             "place_label": place_label,
             "offset_hours": offset_hours if override else None,
-            "ayanamsa": ayanamsa,
-            "node_type": node_type,
         }
+    st.button(
+        "Next →", type="primary", key="next-details", disabled=collected is None,
+        on_click=submit_details, args=(collected,),
+    )
+    if collected is None:
+        st.caption("Enter a birth place (or coordinates) to continue.")
 
 
-def show_chart(inputs: dict) -> None:
+# ---------------------------------------------------------------- chart calculation
+
+def build_chart(inputs: dict, ayanamsa: str, node_type: str) -> tuple[Chart, dict]:
     local: datetime = inputs["local"]
     if inputs["offset_hours"] is not None:
         offset = timedelta(hours=inputs["offset_hours"])
@@ -217,19 +265,43 @@ def show_chart(inputs: dict) -> None:
         tz_label = timezone_for(inputs["latitude"], inputs["longitude"])
         birth_utc = local_to_utc(local, tz_label)
         offset = local - birth_utc.replace(tzinfo=None)
+    chart = compute_chart(birth_utc, inputs["latitude"], inputs["longitude"], ayanamsa=ayanamsa, node_type=node_type)
+    return chart, {"tz_label": tz_label, "offset": offset}
 
-    chart = compute_chart(
-        birth_utc, inputs["latitude"], inputs["longitude"],
-        ayanamsa=inputs["ayanamsa"], node_type=inputs["node_type"],
+
+# ---------------------------------------------------------------- step 2: choice
+
+def choice_step(inputs: dict) -> None:
+    st.subheader("Step 2 · Your charts")
+    details_summary(inputs, "choice")
+    st.markdown("### Would you like to see your birth charts?")
+    st.caption(
+        "The charts show your planets, houses, divisional charts (D1, D2, D4, D9, D10) and dasha periods. "
+        "You can also go straight to the AI reading and look at the charts later."
     )
+    with st.container(horizontal=True, gap="medium"):
+        st.button("Yes, show my charts", type="primary", key="choice-yes", on_click=go, args=("charts",))
+        st.button("No, go to AI reading", key="choice-no", on_click=go, args=("reading",))
+
+
+# ---------------------------------------------------------------- step 2b: charts
+
+def charts_step(inputs: dict, chart: Chart, meta: dict) -> None:
+    st.subheader(f"Birth charts · {inputs['name'] or 'Unnamed'}")
+    details_summary(inputs, "charts")
+    st.caption(
+        f"{inputs['local']:%d %b %Y, %H:%M} local time · {meta['tz_label']} ({format_offset(meta['offset'])}) · "
+        f"{chart.birth_utc:%d %b %Y, %H:%M} UTC"
+    )
+    show_chart_details(chart)
 
     st.divider()
-    st.subheader(f"Chart for {inputs['name'] or 'unnamed person'}")
-    st.caption(
-        f"{local:%d %b %Y, %H:%M} local time · {tz_label} ({format_offset(offset)}) · "
-        f"{birth_utc:%d %b %Y, %H:%M} UTC · {inputs['place_label']}"
-    )
+    with st.container(horizontal=True, horizontal_alignment="distribute"):
+        st.button("← Back", key="charts-back", on_click=go, args=("choice",))
+        st.button("Continue to AI reading →", type="primary", key="charts-next", on_click=go, args=("reading",))
 
+
+def show_chart_details(chart: Chart) -> None:
     moon = chart.planet("Moon")
     current = chart.current_dasha()
     asc_nak, asc_pada, _ = nakshatra_of(chart.ascendant)
@@ -345,34 +417,141 @@ def show_chart(inputs: dict) -> None:
                 hide_index=True,
             )
 
-    st.markdown("#### Chart data for the AI reading (step 2)")
-    st.caption("This is exactly what the LLM will receive. It holds no name, only the chart.")
-    data = chart.to_dict()
-    st.download_button(
-        "Download chart JSON", json.dumps(data, indent=2, ensure_ascii=False),
-        file_name="chart.json", mime="application/json",
-    )
-    with st.expander("Show JSON"):
+    with st.expander("Chart data sent to the AI (JSON)"):
+        st.caption("This is exactly what the AI receives. It holds no name, only the chart.")
+        data = chart.to_dict()
+        st.download_button(
+            "Download chart JSON", json.dumps(data, indent=2, ensure_ascii=False),
+            file_name="chart.json", mime="application/json",
+        )
         st.json(data)
 
-    st.divider()
+
+# ---------------------------------------------------------------- step 3: AI reading
+
+def reading_step(inputs: dict, chart: Chart) -> None:
+    st.subheader("Step 3 · AI reading")
+    details_summary(inputs, "reading")
     reading_section(chart)
 
+    st.divider()
+    back_to = "charts" if st.session_state.get("seen_charts") else "choice"
+    with st.container(horizontal=True, horizontal_alignment="distribute"):
+        st.button("← Back", key="reading-back", on_click=go, args=(back_to,))
+        if back_to != "charts":
+            st.button("Show my charts", key="reading-charts", on_click=go, args=("charts",))
+        st.button("Start over", key="reading-restart", on_click=start_over)
+
+
+def reading_section(chart: Chart) -> None:
+    st.caption("Written by AI from your chart, following the rules in rules/jyotish_rules.md.")
+
+    groq_key, claude_key = secret("GROQ_API_KEY"), secret("ANTHROPIC_API_KEY")
+    providers = list(PROVIDERS)
+    default = providers.index("claude") if claude_key and not groq_key else providers.index("groq")
+    provider = st.radio("AI model", providers, index=default, format_func=PROVIDERS.get, horizontal=True)
+
+    left, right = st.columns([2, 1])
+    topic = left.selectbox("Topic", list(TOPICS), format_func=TOPICS.get)
+    language = right.radio("Language", list(LANGUAGES), horizontal=True)
+    question = ""
+    if topic == "question":
+        question = st.text_area("Your question", placeholder="e.g. Is business or a job better suited to me?")
+
+    # A saved reading is shown again only if nothing it depends on has changed.
+    key = (chart.birth_utc, chart.latitude, chart.longitude, chart.ayanamsa_name,
+           chart.node_type, provider, topic, language, question.strip())
+    clicked = st.button("Generate reading", type="primary", disabled=topic == "question" and not question.strip())
+
+    if not clicked:
+        saved = st.session_state.get("reading")
+        if saved and saved["key"] == key:
+            st.markdown(saved["text"])
+        return
+    if provider == "groq" and not groq_key:
+        st.error(MISSING_KEY_HELP["groq"])
+        return
+
+    try:
+        with st.spinner("The AI is studying the chart..."):
+            if provider == "groq":
+                stream = stream_groq_reading(
+                    groq_client(groq_key), chart.to_dict(), topic, language, question,
+                    model=secret("GROQ_MODEL") or GROQ_DEFAULT_MODEL,
+                )
+            else:
+                stream = stream_reading(claude_client(claude_key), chart.to_dict(), topic, language, question)
+            first = next(stream, "")  # wait for the first words inside the spinner
+        text = st.write_stream(_prepend(first, stream))
+        st.session_state.reading = {"key": key, "text": text}
+    except ReadingRefused as exc:
+        st.warning(str(exc))
+    except (anthropic.AuthenticationError, groq.AuthenticationError):
+        env_name = "GROQ_API_KEY" if provider == "groq" else "ANTHROPIC_API_KEY"
+        st.error(f"The API key was rejected. Check {env_name} in .streamlit/secrets.toml.")
+    except (anthropic.RateLimitError, groq.RateLimitError):
+        st.error("The AI's usage limit was reached (on Groq's free tier this resets every minute "
+                 "and every day). Wait a minute and try again.")
+    except (anthropic.APIConnectionError, groq.APIConnectionError):
+        st.error("Could not reach the AI service. Check the internet connection and try again.")
+    except (anthropic.APIStatusError, groq.APIStatusError) as exc:
+        if exc.status_code == 413:
+            st.error("The request was too large for this model's limit. Try again in a minute, or use Claude.")
+        else:
+            st.error(f"The AI service returned an error ({exc.status_code}). Try again shortly.")
+    except TypeError as exc:  # the Claude SDK raises this when it finds no credential at all
+        if "authentication method" not in str(exc):
+            raise
+        st.error(MISSING_KEY_HELP["claude"])
+
+
+def _prepend(first: str, rest):
+    yield first
+    yield from rest
+
+
+# ---------------------------------------------------------------- page
 
 def main() -> None:
+    st.html(PAGE_CSS)
     st.title("AstroSalute")
-    st.caption("Prototype · Vedic birth chart from date, time and place of birth")
+    st.caption("Prototype · Vedic birth chart and AI reading from date, time and place of birth")
     if not password_ok():
         return
-    input_form()
-    if "inputs" in st.session_state:
-        show_chart(st.session_state.inputs)
+
+    with st.sidebar:
+        st.header("Settings")
+        ayanamsa = st.selectbox("Ayanamsa", list(AYANAMSAS), key="s_ayanamsa")
+        node_type = st.selectbox("Rahu / Ketu", list(NODE_TYPES), key="s_node")
+
+    keep_form_values()
+    step = st.session_state.get("step", "details")
+    inputs = st.session_state.get("inputs")
+    if inputs is None and step != "details":
+        step = st.session_state.step = "details"
+
+    progress_bar(step)
+    # A new container key per step makes Streamlit build it fresh, which replays the slide-in.
+    with st.container(key=f"step-{step}-{st.session_state.get('anim', 'fwd')}"):
+        if step == "details":
+            details_step()
+        else:
+            chart, meta = build_chart(inputs, ayanamsa, node_type)
+            if step == "choice":
+                choice_step(inputs)
+            elif step == "charts":
+                charts_step(inputs, chart, meta)
+            else:
+                reading_step(inputs, chart)
+
     st.divider()
     st.caption(
         "Astrology is a traditional belief system. It is not scientifically shown to predict "
         "personality or events, so treat readings as guidance, not fact. This prototype does not "
         "save birth details; the place name is sent to OpenStreetMap to find its coordinates."
     )
+    if st.session_state.pop("scroll_top", False):
+        scroll_to_top()
 
 
 main()
