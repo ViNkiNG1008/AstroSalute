@@ -44,6 +44,8 @@ class FlowTests(unittest.TestCase):
         self.click("choice-yes")
         self.assertIn("Birth charts · Asha", text_of(self.at))
         self.assertTrue(any("Planets" in str(m.value) for m in self.at.markdown))
+        self.assertIn("Yogas and doshas in your chart", text_of(self.at))
+        self.assertIn("Sade Sati", text_of(self.at))
 
         self.click("charts-next")
         self.assertIn("Step 3 · AI reading", text_of(self.at))

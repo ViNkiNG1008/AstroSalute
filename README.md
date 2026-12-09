@@ -3,7 +3,8 @@
 Birth date, time and place in, Vedic birth chart and AI reading out.
 
 1. **Chart engine:** exact positions from the Swiss Ephemeris. No AI involved.
-2. **AI reading:** Claude reads the chart JSON and explains it, following the interpretation rules in `rules/jyotish_rules.md`.
+2. **Findings:** the code works out yogas, doshas, planet strength, Sade Sati and what the current dasha activates (`jyotish/analysis.py`, rules listed in `rules/computed_rules.md`).
+3. **AI reading:** the AI reads the chart JSON plus those findings and explains them, following the interpretation rules in `rules/jyotish_rules.md`. It may not name any yoga the code did not find.
 
 ## AI reading
 
@@ -76,9 +77,11 @@ Before showing this to anyone, compare a few charts with Jagannatha Hora or Drik
 | `app.py` | The web page (Streamlit) |
 | `jyotish/chart.py` | All astronomy and Jyotish calculations |
 | `jyotish/location.py` | Place name → coordinates → timezone → UTC |
+| `jyotish/analysis.py` | Rule engine: yogas, doshas, planet strength, Sade Sati, dasha activation (the AI only explains these) |
 | `jyotish/render.py` | North Indian chart drawing (SVG) |
 | `jyotish/reading.py` | AI reading: shared prompt, Claude and Groq calls |
 | `rules/jyotish_rules.md` | Interpretation rules the AI follows (for astrologers to edit) |
+| `rules/computed_rules.md` | Plain-language list of every rule the code applies (for astrologers to review) |
 | `tests/` | Sanity checks (no real API calls) |
 
 ## Licensing note

@@ -11,6 +11,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import time as clock
 from datetime import date, datetime, time, timedelta, timezone
 
 import anthropic
@@ -21,11 +22,15 @@ from geopy.exc import GeopyError
 from jyotish.chart import (
     AYANAMSAS, NODE_TYPES, SIGNS, VARGAS, Chart, compute_chart, format_dms, nakshatra_of, sign_label,
 )
+from jyotish.analysis import Analysis, analyse, reading_data
 from jyotish.location import Place, local_to_utc, search_places, timezone_for
 from jyotish.reading import (
-    GROQ_DEFAULT_MODEL, LANGUAGES, PROVIDERS, TOPICS, ReadingRefused, stream_groq_reading, stream_reading,
+    GROQ_DEFAULT_MODEL, LANGUAGES, PROVIDERS, TOPICS, ReadingRefused, groq_wait_seconds, stream_groq_reading,
+    stream_reading,
 )
 from jyotish.render import north_indian_svg
+
+GROQ_ATTEMPTS = 3  # first try + up to two automatic waits when the free tier is busy
 
 MISSING_KEY_HELP = {
     "claude": "No Claude API key found. Put it in `ANTHROPIC_API_KEY` in `.streamlit/secrets.toml` "
@@ -97,7 +102,9 @@ def claude_client(api_key: str | None) -> anthropic.Anthropic:
 
 @st.cache_resource
 def groq_client(api_key: str) -> groq.Groq:
-    return groq.Groq(api_key=api_key)
+    # Free tier: when the per-minute budget is briefly used up, Groq says "try again in N ms";
+    # extra retries wait for that instead of showing an error.
+    return groq.Groq(api_key=api_key, max_retries=5)
 
 
 def format_offset(delta: timedelta) -> str:
@@ -293,7 +300,10 @@ def charts_step(inputs: dict, chart: Chart, meta: dict) -> None:
         f"{inputs['local']:%d %b %Y, %H:%M} local time · {meta['tz_label']} ({format_offset(meta['offset'])}) · "
         f"{chart.birth_utc:%d %b %Y, %H:%M} UTC"
     )
-    show_chart_details(chart)
+    analysis = analyse(chart)
+    for caution in analysis.cautions:
+        st.warning(f"**Check the birth time.** {caution}")
+    show_chart_details(chart, analysis)
 
     st.divider()
     with st.container(horizontal=True, horizontal_alignment="distribute"):
@@ -301,7 +311,47 @@ def charts_step(inputs: dict, chart: Chart, meta: dict) -> None:
         st.button("Continue to AI reading →", type="primary", key="charts-next", on_click=go, args=("reading",))
 
 
-def show_chart_details(chart: Chart) -> None:
+STRENGTH_BADGES = {
+    "strong": ":green-badge[Strong]",
+    "medium": ":blue-badge[Medium]",
+    "weak": ":orange-badge[Weak]",
+    "cancelled": ":gray-badge[Cancelled]",
+}
+
+
+def show_findings(analysis: Analysis) -> None:
+    st.markdown("#### Yogas and doshas in your chart")
+    st.caption("Worked out by the app's code from the astrologers' rules (not guessed by the AI). "
+               "The AI reading uses exactly these.")
+    main = [f for f in analysis.findings if f.highlight]
+    rest = [f for f in analysis.findings if not f.highlight]
+    if main:
+        cols = st.columns(2)
+        for i, f in enumerate(main):
+            with cols[i % 2].container(border=True):
+                st.markdown(f"**{f.name}** {STRENGTH_BADGES[f.strength]}  \n{f.meaning}")
+                st.caption("Why: " + "; ".join(f.reasons) + (f". {f.note}" if f.note else ""))
+    else:
+        st.info("No strong or medium yogas or doshas were found by the rules checked so far.")
+    if rest:
+        with st.expander(f"Weak or cancelled ({len(rest)})"):
+            for f in rest:
+                st.markdown(f"**{f.name}** {STRENGTH_BADGES[f.strength]}  \n{f.meaning}")
+                st.caption("Why: " + "; ".join(f.reasons) + (f". {f.note}" if f.note else ""))
+    st.caption("Checked and not found: " + ", ".join(analysis.not_present))
+
+
+def sade_sati_text(info: dict) -> str:
+    if info["in_sade_sati_now"]:
+        period = info["current_period"]
+        return (f"**Sade Sati**  \nRunning now, {info['phase'].split(' (')[0]}, "
+                f"until {date.fromisoformat(period['to']):%b %Y}")
+    nxt = info.get("next_period")
+    when = f"next from {date.fromisoformat(nxt['from']):%b %Y}" if nxt else "none in the next 40 years"
+    return f"**Sade Sati**  \nNot running now ({when})"
+
+
+def show_chart_details(chart: Chart, analysis: Analysis) -> None:
     moon = chart.planet("Moon")
     current = chart.current_dasha()
     asc_nak, asc_pada, _ = nakshatra_of(chart.ascendant)
@@ -330,11 +380,17 @@ def show_chart_details(chart: Chart) -> None:
                 f"**Current dasha (today)**  \n{maha.lord} mahadasha, {antar.lord} antardasha"
                 f" (until {antar.end:%d %b %Y})"
             )
+            if analysis.dasha:
+                focus = [topic.split(": ", 1)[1] for topic in analysis.dasha["mahadasha"]["brings_up"]]
+                summary[-1] += f"  \n{maha.lord} period brings up: " + "; ".join(focus)
+        summary.append(sade_sati_text(analysis.sade_sati))
         summary.append(
             f"**Settings**  \n{chart.ayanamsa_name} ayanamsa {format_dms(chart.ayanamsa_value)}"
             f" · Rahu: {chart.node_type.lower()}"
         )
         st.markdown("\n\n".join(summary))
+
+    show_findings(analysis)
 
     st.markdown("#### Planets")
     st.dataframe(
@@ -350,11 +406,21 @@ def show_chart_details(chart: Chart) -> None:
                 "Retrograde": "Yes" if p.retrograde else "",
                 "Dignity": p.dignity or "",
                 "Lord of houses": ", ".join(map(str, chart.houses_ruled_by(p.name))),
+                "Strength": analysis.strengths[p.name].label.capitalize(),
             }
             for p in chart.planets
         ],
         hide_index=True,
     )
+    with st.expander("How planet strength was worked out"):
+        st.caption("Points system set by the astrologers' rules: Strong = 3 or more, Weak = below 0.")
+        st.dataframe(
+            [
+                {"Planet": s.name, "Score": s.score, "Strength": s.label.capitalize(), "Why": "; ".join(s.reasons)}
+                for s in analysis.strengths.values()
+            ],
+            hide_index=True,
+        )
 
     st.markdown("#### Houses")
     st.dataframe(
@@ -418,8 +484,10 @@ def show_chart_details(chart: Chart) -> None:
             )
 
     with st.expander("Chart data sent to the AI (JSON)"):
-        st.caption("This is exactly what the AI receives. It holds no name, only the chart.")
+        st.caption("This is exactly what the AI receives: the full chart plus the findings above. "
+                   "It never receives the name.")
         data = chart.to_dict()
+        data["findings"] = analysis.to_dict()
         st.download_button(
             "Download chart JSON", json.dumps(data, indent=2, ensure_ascii=False),
             file_name="chart.json", mime="application/json",
@@ -472,16 +540,31 @@ def reading_section(chart: Chart) -> None:
         st.error(MISSING_KEY_HELP["groq"])
         return
 
+    data = reading_data(chart)  # full chart + yogas, doshas, strength, Sade Sati, dasha findings
+
+    def start_stream():
+        if provider == "groq":
+            return stream_groq_reading(
+                groq_client(groq_key), data, topic, language, question,
+                model=secret("GROQ_MODEL") or GROQ_DEFAULT_MODEL,
+            )
+        return stream_reading(claude_client(claude_key), data, topic, language, question)
+
     try:
-        with st.spinner("The AI is studying the chart..."):
-            if provider == "groq":
-                stream = stream_groq_reading(
-                    groq_client(groq_key), chart.to_dict(), topic, language, question,
-                    model=secret("GROQ_MODEL") or GROQ_DEFAULT_MODEL,
-                )
-            else:
-                stream = stream_reading(claude_client(claude_key), chart.to_dict(), topic, language, question)
-            first = next(stream, "")  # wait for the first words inside the spinner
+        for attempt in range(GROQ_ATTEMPTS):
+            try:
+                with st.spinner("The AI is studying the chart..."):
+                    stream = start_stream()
+                    first = next(stream, "")  # wait for the first words inside the spinner
+                break
+            except groq.APIStatusError as exc:
+                # Free tier busy this minute: wait for the budget to refill instead of failing.
+                wait = groq_wait_seconds(exc) if attempt + 1 < GROQ_ATTEMPTS else None
+                if wait is None:
+                    raise
+                with st.spinner(f"The free AI service is busy with another reading. Waiting about {wait} "
+                                "seconds, then trying again automatically..."):
+                    clock.sleep(wait)
         text = st.write_stream(_prepend(first, stream))
         st.session_state.reading = {"key": key, "text": text}
     except ReadingRefused as exc:
@@ -489,14 +572,18 @@ def reading_section(chart: Chart) -> None:
     except (anthropic.AuthenticationError, groq.AuthenticationError):
         env_name = "GROQ_API_KEY" if provider == "groq" else "ANTHROPIC_API_KEY"
         st.error(f"The API key was rejected. Check {env_name} in .streamlit/secrets.toml.")
-    except (anthropic.RateLimitError, groq.RateLimitError):
-        st.error("The AI's usage limit was reached (on Groq's free tier this resets every minute "
-                 "and every day). Wait a minute and try again.")
+    except (anthropic.RateLimitError, groq.RateLimitError) as exc:
+        if "per day" in str(exc).lower():
+            st.error("Today's free Groq limit is used up. It refills over the next 24 hours. "
+                     "Try again later, or use Claude.")
+        else:
+            st.error("The AI service is still busy after waiting. Try again in a minute.")
     except (anthropic.APIConnectionError, groq.APIConnectionError):
         st.error("Could not reach the AI service. Check the internet connection and try again.")
     except (anthropic.APIStatusError, groq.APIStatusError) as exc:
         if exc.status_code == 413:
-            st.error("The request was too large for this model's limit. Try again in a minute, or use Claude.")
+            st.error("The AI service is still busy after waiting (Groq's free tier allows about 8,000 tokens "
+                     "per minute). Try again in a minute.")
         else:
             st.error(f"The AI service returned an error ({exc.status_code}). Try again shortly.")
     except TypeError as exc:  # the Claude SDK raises this when it finds no credential at all

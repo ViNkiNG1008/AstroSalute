@@ -58,6 +58,20 @@ How to read:
 contains. Never calculate or guess positions, degrees, aspects, nakshatras, \
 divisional placements or dasha dates yourself; if something you would need is \
 not in the JSON, say it is not available rather than inventing it.
+- The JSON's "findings" section (planet strength, yogas and doshas, Sade Sati, \
+what the current dasha activates, cautions) was worked out by the app's code \
+from the astrologers' rules. Treat it as fact and build the reading on it:
+  - Name a yoga or dosha only if it is listed in findings.yogas_and_doshas. \
+Never name any other yoga or dosha, even if you think the chart has it. Those \
+in checked_and_not_present are absent; you may say so if it is relevant.
+  - Give most weight to strong and medium findings. Mention weak or cancelled \
+ones only when relevant to the topic, and say plainly that they are weak or \
+cancelled.
+  - Describe how strong a planet is only by its findings.planet_strength label; \
+do not judge strength, combustion or debilitation cancellation yourself. Call a \
+house a kendra, trikona, dusthana or upachaya only as its house_type says.
+  - For Sade Sati and dasha periods, use only the dates and phases given.
+  - If findings.cautions is not empty, mention it briefly near the start.
 - Follow the interpretation rules below. They come from the app's astrologers \
 and take priority over your general knowledge. Where they are silent, use \
 standard Parashari principles and keep the claim modest.
@@ -102,6 +116,29 @@ def load_rules(path: Path = RULES_FILE) -> str:
 def build_system_prompt(rules: str | None = None) -> str:
     """Stable across requests (so it can be cached): instructions + astrologer rules."""
     return SYSTEM_PROMPT.format(rules=(rules if rules is not None else load_rules()).strip())
+
+
+GROQ_MAX_WAIT = 65  # seconds; Groq's per-minute budget refills within a minute
+
+
+def groq_wait_seconds(exc: Exception) -> int | None:
+    """How long to wait before retrying a busy Groq request, or None if waiting won't help.
+
+    The free tier has a per-minute token budget. When a reading arrives while that
+    budget is used up, Groq answers 429 (or sometimes 413) and the budget refills
+    within a minute. The daily budget ("per day") only resets the next day.
+    """
+    if not isinstance(exc, groq.APIStatusError) or exc.status_code not in (413, 429):
+        return None
+    message = str(exc).lower()
+    if "per day" in message or "(tpd)" in message or "(rpd)" in message:
+        return None
+    try:
+        seconds = float(exc.response.headers.get("retry-after", ""))
+    except ValueError:
+        seconds = 0
+    # Wait a little longer than asked so the full reading fits in the refilled budget.
+    return int(min(GROQ_MAX_WAIT, max(seconds, 20)))
 
 
 def build_user_message(
@@ -190,7 +227,7 @@ def stream_groq_reading(
     """
     extra = {}
     if model.startswith("openai/gpt-oss"):
-        # These models reason first; keep that out of the reply and moderate its length.
+        # These models reason first; keep that out of the reply.
         extra = {"include_reasoning": False, "reasoning_effort": "medium"}
     stream = client.chat.completions.create(
         model=model,

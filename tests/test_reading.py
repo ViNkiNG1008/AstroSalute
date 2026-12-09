@@ -1,13 +1,17 @@
 """Tests for the AI reading module. No real API calls: a fake client records the request."""
 
+import json
 import unittest
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
+import groq
+import httpx
+
 from jyotish.chart import compute_chart
 from jyotish.reading import (
-    GROQ_DEFAULT_MODEL, MODEL, ReadingRefused, build_system_prompt, build_user_message, load_rules,
-    stream_groq_reading, stream_reading,
+    GROQ_DEFAULT_MODEL, MODEL, ReadingRefused, build_system_prompt, build_user_message, groq_wait_seconds,
+    load_rules, stream_groq_reading, stream_reading,
 )
 
 CHART = compute_chart(datetime(2000, 1, 1, 12, 0, tzinfo=timezone.utc), 28.6139, 77.2090).to_dict()
@@ -55,6 +59,37 @@ class PromptTests(unittest.TestCase):
         self.assertIn("Topic: Career and work", msg)
         self.assertIn("Devanagari", msg)
         self.assertIn('"divisional_charts"', msg)
+
+    def test_every_topic_gets_the_full_chart(self):
+        from jyotish.analysis import reading_data
+        full = reading_data(compute_chart(datetime(2003, 8, 16, 0, 45, tzinfo=timezone.utc), 25.76, 84.15),
+                            datetime(2026, 12, 10, tzinfo=timezone.utc))
+        for topic in ("personality", "career", "marriage", "current_period"):
+            sent = json.loads(build_user_message(full, topic, "English").split("<chart>\n")[1].split("\n</chart>")[0])
+            self.assertEqual(sent, full)
+            self.assertEqual(list(sent["divisional_charts"]), ["D2", "D4", "D9", "D10"])
+            self.assertEqual(len(sent["vimshottari_dasha"]["mahadashas"]), 9)
+            self.assertIn("why", next(iter(sent["findings"]["planet_strength"].values())))
+
+
+class GroqWaitTests(unittest.TestCase):
+    @staticmethod
+    def error(status, message, retry_after=None):
+        headers = {"retry-after": retry_after} if retry_after else {}
+        response = httpx.Response(status, headers=headers, request=httpx.Request("POST", "https://api.groq.test"))
+        cls = groq.RateLimitError if status == 429 else groq.APIStatusError
+        return cls(message, response=response, body=None)
+
+    def test_busy_minute_waits(self):
+        self.assertEqual(groq_wait_seconds(self.error(429, "tokens per minute (TPM): Limit 8000", "1")), 20)
+        self.assertEqual(groq_wait_seconds(self.error(429, "tokens per minute (TPM)", "40")), 40)
+        self.assertEqual(groq_wait_seconds(self.error(413, "Request too large ... (TPM)")), 20)
+        self.assertLessEqual(groq_wait_seconds(self.error(429, "TPM", "999")), 65)
+
+    def test_daily_limit_and_other_errors_do_not_wait(self):
+        self.assertIsNone(groq_wait_seconds(self.error(429, "Rate limit reached on tokens per day (TPD)")))
+        self.assertIsNone(groq_wait_seconds(self.error(500, "server error")))
+        self.assertIsNone(groq_wait_seconds(ValueError("not an API error")))
 
     def test_own_question_requires_text(self):
         with self.assertRaises(ValueError):

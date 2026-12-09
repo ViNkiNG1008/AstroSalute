@@ -47,7 +47,7 @@ Natural malefics: Saturn, Mars, Rahu, Ketu, and to a lesser degree the Sun; a wa
 ## Strength and condition
 
 - Exalted or own sign: the planet gives its results fully and well.
-- Debilitated: its results come with struggle or late. Do not call it simply "bad"; it often shows an area the person must work hard on. Do not claim neecha bhanga (cancellation) unless the rule for it is written in this file.
+- Debilitated: its results come with struggle or late. Do not call it simply "bad"; it often shows an area the person must work hard on. Neecha bhanga (cancellation) is worked out by the app; mention it only when the findings list it.
 - Retrograde: the planet's results are intensified, internalised, or revisited later in life.
 - A planet in a kendra or trikona generally does well; in a dusthana it meets obstacles.
 - Conjunctions (planets in the same house) blend their meanings; malefics with a benefic test it, benefics with a malefic soften it.
@@ -86,4 +86,8 @@ Examples: 10th lord in the 11th = career brings gains; 7th lord in the 10th = pa
 
 ## Mangal dosha
 
-Some traditions call Mars in the 1st, 4th, 7th, 8th or 12th house "Mangal dosha". If you mention it, say that it is very common, that many traditional cancellations exist, and that it is not a reason for fear. Never present it as a curse.
+The app checks Mangal dosha (Mars in the 1st, 4th, 7th, 8th or 12th from the Lagna) and its cancellations; use only what the findings say. If you mention it, say that it is very common, that many traditional cancellations exist, and that it is not a reason for fear. Never present it as a curse.
+
+## Sade Sati
+
+Sade Sati (Saturn passing the 12th, 1st and 2nd sign from the Moon sign) is a period of effort, responsibility and maturing, not of disaster. Describe it as a time to be patient, disciplined and careful with commitments, and give its dates from the findings.
