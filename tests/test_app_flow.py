@@ -46,17 +46,54 @@ class FlowTests(unittest.TestCase):
         self.assertTrue(any("Planets" in str(m.value) for m in self.at.markdown))
         self.assertIn("Yogas and doshas in your chart", text_of(self.at))
         self.assertIn("Sade Sati", text_of(self.at))
+        # Guide: how-to-read, glossary, and the house explorer (house 1 by default).
+        expanders = [e.label for e in self.at.expander]
+        self.assertTrue(any("How to read this chart" in label for label in expanders))
+        self.assertTrue(any("What do these words mean?" in label for label in expanders))
+        self.assertIn("Explore your chart", text_of(self.at))
+        self.assertIn("1st house · Self", text_of(self.at))
+        self.at.session_state["explore_house"] = 10
+        self.at.run()
+        self.assertIn("10th house · Career", text_of(self.at))
 
-        self.click("charts-next")
-        self.assertIn("Step 3 · AI reading", text_of(self.at))
-        self.click("reading-back")  # came via charts, so Back returns to charts
+        self.click("charts-skip")
+        self.assertIn("Step 4 · AI reading", text_of(self.at))
+        self.click("reading-back")  # came via charts (lesson skipped), so Back returns to charts
         self.assertIn("Birth charts · Asha", text_of(self.at))
+
+    def test_how_to_read_lesson(self):
+        self.fill_details()
+        self.click("next-details")
+        self.click("choice-yes")
+        self.click("charts-next")
+        self.assertIn("Step 3 · How to read your chart", text_of(self.at))
+        self.assertIn("This is your birth chart", text_of(self.at))
+        self.assertTrue(self.at.button(key="lesson-back").disabled)
+
+        self.click("lesson-next")
+        self.assertIn("House 1 is you", text_of(self.at))
+        self.click("lesson-back")
+        self.assertIn("This is your birth chart", text_of(self.at))
+
+        # Through every card to the end, which leads on to the AI reading.
+        while not any(b.key == "lesson-done" for b in self.at.button):
+            self.click("lesson-next")
+        self.assertIn("That's the basics!", text_of(self.at))
+        self.click("lesson-done")
+        self.assertIn("Step 4 · AI reading", text_of(self.at))
+
+        self.click("reading-back")  # came via the lesson, so Back returns to it, from card 1
+        self.assertIn("This is your birth chart", text_of(self.at))
+        self.click("learn-skip")
+        self.assertIn("Step 4 · AI reading", text_of(self.at))
+        self.click_nav("learn")  # the third circle opens the lesson too
+        self.assertIn("Step 3 · How to read your chart", text_of(self.at))
 
     def test_no_path_skips_charts_but_can_open_them(self):
         self.fill_details()
         self.click("next-details")
         self.click("choice-no")
-        self.assertIn("Step 3 · AI reading", text_of(self.at))
+        self.assertIn("Step 4 · AI reading", text_of(self.at))
         self.assertFalse(any("Planets" in str(m.value) for m in self.at.markdown))
         self.click("reading-charts")
         self.assertIn("Birth charts · Asha", text_of(self.at))
@@ -90,7 +127,7 @@ class FlowTests(unittest.TestCase):
         self.fill_details()
         self.click("next-details")
         self.click("choice-no")
-        self.assertIn("Step 3 · AI reading", text_of(self.at))
+        self.assertIn("Step 4 · AI reading", text_of(self.at))
         self.assertTrue(self.nav("details").key.endswith("-done"))
         self.assertTrue(self.nav("reading").key.endswith("-now"))
 
@@ -103,7 +140,7 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.at.text_input(key="f_name").value, "Asha")
 
         self.click_nav("reading")
-        self.assertIn("Step 3 · AI reading", text_of(self.at))
+        self.assertIn("Step 4 · AI reading", text_of(self.at))
         self.assertEqual(self.at.session_state.anim, "fwd")
 
     def test_jumping_from_step_one_uses_the_typed_details(self):

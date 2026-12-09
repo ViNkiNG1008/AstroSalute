@@ -28,7 +28,8 @@ from jyotish.reading import (
     GROQ_DEFAULT_MODEL, LANGUAGES, PROVIDERS, TOPICS, ReadingRefused, groq_wait_seconds, stream_groq_reading,
     stream_reading,
 )
-from jyotish.render import north_indian_svg
+from jyotish.guide import COLUMN_HELP, GLOSSARY, HOUSE_SHORT, HOW_TO_READ, explain_house, lesson_cards
+from jyotish.render import house_map_svg, north_indian_svg
 
 GROQ_ATTEMPTS = 3  # first try + up to two automatic waits when the free tier is busy
 
@@ -39,9 +40,10 @@ MISSING_KEY_HELP = {
             "`.streamlit/secrets.toml` (or the app's Secrets on Streamlit Cloud), then restart the app.",
 }
 
-STEPS = ["details", "choice", "charts", "reading"]
-PROGRESS = [("Details", {"details"}), ("Charts", {"choice", "charts"}), ("AI reading", {"reading"})]
-NAV_TARGETS = ["details", "charts", "reading"]  # where clicking each progress circle goes
+STEPS = ["details", "choice", "charts", "learn", "reading"]
+PROGRESS = [("Details", {"details"}), ("Charts", {"choice", "charts"}), ("How to read", {"learn"}),
+            ("AI reading", {"reading"})]
+NAV_TARGETS = ["details", "charts", "learn", "reading"]  # where clicking each progress circle goes
 
 # Birth-detail form fields and their starting values.
 FORM_DEFAULTS = {
@@ -63,6 +65,31 @@ PAGE_CSS = """
 [class*="st-key-step-"][class*="-fwd"]  { animation: as-slide-fwd 0.45s cubic-bezier(.2,.7,.2,1) both; }
 [class*="st-key-step-"][class*="-back"] { animation: as-slide-back 0.45s cubic-bezier(.2,.7,.2,1) both; }
 @media (prefers-reduced-motion: reduce) { [class*="st-key-step-"] { animation: none !important; } }
+
+/* "How to read" lesson: the chart draws itself, labels float in, houses glow. */
+@keyframes lsn-draw  { to { stroke-dashoffset: 0; } }
+@keyframes lsn-pop   { from { opacity: 0; transform: translateY(14px) scale(0.85); } to { opacity: 1; transform: none; } }
+@keyframes lsn-fade  { from { opacity: 0; } }
+@keyframes lsn-glow  { 0%, 100% { opacity: 0.12; } 50% { opacity: 0.38; } }
+.lsn-draw > * { stroke-dasharray: 1; stroke-dashoffset: 1; animation: lsn-draw 1.6s ease-out forwards; }
+.lsn-draw > :nth-child(2) { animation-delay: 0.35s; }
+.lsn-draw > :nth-child(3) { animation-delay: 0.7s; }
+.lsn-draw > :nth-child(4) { animation-delay: 1.05s; }
+.lsn-pop  { opacity: 0; transform-box: fill-box; transform-origin: center;
+            animation: lsn-pop 0.55s cubic-bezier(.2,.8,.2,1.2) forwards; }
+.lsn-fade { animation: lsn-fade 0.6s ease-out both; }
+.lsn-glow { opacity: 0.12; animation: lsn-glow 1.8s ease-in-out infinite; }
+.lsn-arrow { stroke-dasharray: 1; stroke-dashoffset: 1; animation: lsn-draw 1.1s ease-in-out 0.4s forwards; }
+[class*="st-key-lesson-card-"] { animation: as-slide-fwd 0.4s cubic-bezier(.2,.7,.2,1) both; }
+.as-dots { display: flex; gap: 7px; align-items: center; }
+.as-dots span { width: 9px; height: 9px; border-radius: 50%; background: currentColor; opacity: 0.25;
+                transition: all 0.3s; }
+.as-dots span.on { width: 22px; border-radius: 5px; background: #ff4b4b; opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .lsn-draw > *, .lsn-pop, .lsn-fade, .lsn-glow, .lsn-arrow, [class*="st-key-lesson-card-"] {
+    animation: none !important; opacity: 1; stroke-dashoffset: 0; transform: none; }
+  .lsn-glow { opacity: 0.25; }
+}
 [data-testid="stMain"] { overflow-x: hidden; }
 
 /* Progress bar: three clickable steps joined by lines. */
@@ -142,10 +169,14 @@ def go(step: str) -> None:
     st.session_state.scroll_top = True
     if step == "charts":
         st.session_state.seen_charts = True
+    if step == "learn":
+        st.session_state.seen_learn = True
+        if current != "learn":
+            st.session_state.lesson = 0  # the lesson starts from its first card
 
 
 def start_over() -> None:
-    for key in [*FORM_DEFAULTS, "f_place_choice", "inputs", "reading", "seen_charts"]:
+    for key in [*FORM_DEFAULTS, "f_place_choice", "inputs", "reading", "seen_charts", "seen_learn", "lesson"]:
         st.session_state.pop(key, None)
     go("details")
 
@@ -206,10 +237,10 @@ def progress_bar(step: str) -> None:
     with st.container(key="as-progress", horizontal=True, vertical_alignment="center", gap="small"):
         for i, (label, _) in enumerate(PROGRESS):
             if i:
-                st.markdown('<div class="as-line"></div>', unsafe_allow_html=True, width=36)
+                st.markdown('<div class="as-line"></div>', unsafe_allow_html=True, width=22)
             state = "now" if i == current else ("done" if i < current else "todo")
             target = NAV_TARGETS[i]
-            mark = "✓" if state == "done" else "①②③"[i]
+            mark = "✓" if state == "done" else "①②③④"[i]
             action = {"on_click": jump_to, "args": (target,)} if step != target else {}
             st.button(
                 f"{mark} {label}", key=f"nav-{target}-{state}", type="tertiary",
@@ -351,7 +382,8 @@ def charts_step(inputs: dict, chart: Chart, meta: dict) -> None:
     st.divider()
     with st.container(horizontal=True, horizontal_alignment="distribute"):
         st.button("← Back", key="charts-back", on_click=go, args=("choice",))
-        st.button("Continue to AI reading →", type="primary", key="charts-next", on_click=go, args=("reading",))
+        st.button("Skip to AI reading", key="charts-skip", on_click=go, args=("reading",))
+        st.button("Learn to read it →", type="primary", key="charts-next", on_click=go, args=("learn",))
 
 
 STRENGTH_BADGES = {
@@ -394,6 +426,26 @@ def sade_sati_text(info: dict) -> str:
     return f"**Sade Sati**  \nNot running now ({when})"
 
 
+def column_hints(*columns: str) -> dict:
+    """'?' hover hints for table column headers, explaining each term in plain words."""
+    return {c: st.column_config.Column(help=COLUMN_HELP[c]) for c in columns if c in COLUMN_HELP}
+
+
+def explore_chart(chart: Chart, analysis: Analysis) -> None:
+    """Pick a house and get a short, personal explanation of it (fixed rules, no AI, free)."""
+    st.markdown("#### Explore your chart")
+    st.caption("Pick an area of life to see what your chart says about it, in plain words.")
+    house = st.pills(
+        "House", list(range(1, 13)), default=1, key="explore_house", label_visibility="collapsed",
+        format_func=lambda h: f"{h} · {HOUSE_SHORT[h]}",
+    )
+    with st.container(border=True):
+        if house:
+            st.markdown(explain_house(chart, analysis, house))
+        else:
+            st.caption("Pick a house above.")
+
+
 def show_chart_details(chart: Chart, analysis: Analysis) -> None:
     moon = chart.planet("Moon")
     current = chart.current_dasha()
@@ -410,6 +462,11 @@ def show_chart_details(chart: Chart, analysis: Analysis) -> None:
                     note += " In the Parashari hora, every planet falls in Leo (Sun) or Cancer (Moon)."
                 st.caption(note)
         st.caption("North Indian style. Small numbers are signs (1 = Aries ... 12 = Pisces). (R) = retrograde.")
+        with st.expander("📖 How to read this chart"):
+            st.markdown(house_map_svg(HOUSE_SHORT), unsafe_allow_html=True)
+            st.caption("House map: house 1 (your Lagna) is the shaded diamond at the top; "
+                       "the rest count anticlockwise.")
+            st.markdown(HOW_TO_READ)
     with info_col:
         summary = [
             f"**Lagna (ascendant)**  \n{sign_label(chart.ascendant_sign)} {format_dms(chart.ascendant % 30)}"
@@ -432,8 +489,11 @@ def show_chart_details(chart: Chart, analysis: Analysis) -> None:
             f" · Rahu: {chart.node_type.lower()}"
         )
         st.markdown("\n\n".join(summary))
+        with st.expander("❓ What do these words mean?"):
+            st.markdown("\n\n".join(f"**{term}:** {meaning}" for term, meaning in GLOSSARY.items()))
 
     show_findings(analysis)
+    explore_chart(chart, analysis)
 
     st.markdown("#### Planets")
     st.dataframe(
@@ -454,6 +514,8 @@ def show_chart_details(chart: Chart, analysis: Analysis) -> None:
             for p in chart.planets
         ],
         hide_index=True,
+        column_config=column_hints("Sign", "Degree", "House", "Nakshatra", "Pada", "Nakshatra lord",
+                                   "Retrograde", "Dignity", "Lord of houses", "Strength"),
     )
     with st.expander("How planet strength was worked out"):
         st.caption("Points system set by the astrologers' rules: Strong = 3 or more, Weak = below 0.")
@@ -479,6 +541,7 @@ def show_chart_details(chart: Chart, analysis: Analysis) -> None:
         ],
         hide_index=True,
         height=13 * 35 + 3,  # header + 12 rows, no inner scrollbar
+        column_config=column_hints("House", "Sign", "Lord", "Lord placed in house", "Planets in house"),
     )
 
     st.markdown("#### Divisional charts")
@@ -495,7 +558,8 @@ def show_chart_details(chart: Chart, analysis: Analysis) -> None:
         row["D9 dignity"] = vargas[9].placements[i].dignity or ""
         row["Vargottama"] = "Yes" if vargas[9].placements[i].vargottama else ""
         rows.append(row)
-    st.dataframe(rows, hide_index=True)
+    st.dataframe(rows, hide_index=True,
+                 column_config=column_hints("D1", "D2", "D4", "D9", "D10", "D9 dignity", "Vargottama"))
 
     st.markdown("#### Vimshottari dasha")
     now = datetime.now(timezone.utc)
@@ -510,6 +574,7 @@ def show_chart_details(chart: Chart, analysis: Analysis) -> None:
             for m in chart.mahadashas
         ],
         hide_index=True,
+        column_config=column_hints("Mahadasha"),
     )
     if current:
         with st.expander(f"Antardashas of {current[0].lord} mahadasha"):
@@ -524,11 +589,12 @@ def show_chart_details(chart: Chart, analysis: Analysis) -> None:
                     for a in current[0].sub_periods()
                 ],
                 hide_index=True,
+                column_config=column_hints("Antardasha"),
             )
 
     with st.expander("Chart data sent to the AI (JSON)"):
-        st.caption("This is exactly what the AI receives: the full chart plus the findings above. "
-                   "It never receives the name.")
+        st.caption("The full chart plus the findings above. The AI receives exactly this information, "
+                   "written as compact tables. It never receives the name.")
         data = chart.to_dict()
         data["findings"] = analysis.to_dict()
         st.download_button(
@@ -538,18 +604,58 @@ def show_chart_details(chart: Chart, analysis: Analysis) -> None:
         st.json(data)
 
 
-# ---------------------------------------------------------------- step 3: AI reading
+# ---------------------------------------------------------------- step 3: how to read (animated lesson)
+
+def set_lesson(card: int) -> None:
+    st.session_state.lesson = card
+
+
+def learn_step(chart: Chart) -> None:
+    st.subheader("Step 3 · How to read your chart")
+    cards = lesson_cards(chart, analyse(chart))
+    n = max(0, min(st.session_state.get("lesson", 0), len(cards) - 1))
+    card = cards[n]
+
+    # A new key per card makes Streamlit rebuild it, which replays the animations.
+    with st.container(key=f"lesson-card-{n}"):
+        art, words = st.columns([3, 2], gap="large", vertical_alignment="center")
+        art.markdown(card["svg"], unsafe_allow_html=True)
+        with words:
+            st.caption(f"Card {n + 1} of {len(cards)}")
+            st.markdown(f"### {card['title']}")
+            st.markdown(card["body"])
+
+    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+        st.button("← Back", key="lesson-back", disabled=n == 0, on_click=set_lesson, args=(n - 1,))
+        dots = "".join(f'<span class="{"on" if i == n else ""}"></span>' for i in range(len(cards)))
+        st.markdown(f'<div class="as-dots" aria-label="Card {n + 1} of {len(cards)}">{dots}</div>',
+                    unsafe_allow_html=True, width="content")
+        if n < len(cards) - 1:
+            st.button("Next →", type="primary", key="lesson-next", on_click=set_lesson, args=(n + 1,))
+        else:
+            st.button("Get my AI reading →", type="primary", key="lesson-done", on_click=go, args=("reading",))
+
+    st.divider()
+    with st.container(horizontal=True, horizontal_alignment="distribute"):
+        st.button("← Back to charts", key="learn-back", on_click=go, args=("charts",))
+        st.button("Skip to AI reading", key="learn-skip", on_click=go, args=("reading",))
+
+
+# ---------------------------------------------------------------- step 4: AI reading
 
 def reading_step(inputs: dict, chart: Chart) -> None:
-    st.subheader("Step 3 · AI reading")
+    st.subheader("Step 4 · AI reading")
     details_summary(inputs, "reading")
     reading_section(chart)
 
     st.divider()
-    back_to = "charts" if st.session_state.get("seen_charts") else "choice"
+    if st.session_state.get("seen_learn"):
+        back_to = "learn"
+    else:
+        back_to = "charts" if st.session_state.get("seen_charts") else "choice"
     with st.container(horizontal=True, horizontal_alignment="distribute"):
         st.button("← Back", key="reading-back", on_click=go, args=(back_to,))
-        if back_to != "charts":
+        if not st.session_state.get("seen_charts"):
             st.button("Show my charts", key="reading-charts", on_click=go, args=("charts",))
         st.button("Start over", key="reading-restart", on_click=start_over)
 
@@ -674,6 +780,8 @@ def main() -> None:
                 choice_step(inputs)
             elif step == "charts":
                 charts_step(inputs, chart, meta)
+            elif step == "learn":
+                learn_step(chart)
             else:
                 reading_step(inputs, chart)
 
