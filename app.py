@@ -115,6 +115,20 @@ PAGE_CSS = """
   background-attachment: fixed;
 }
 [data-testid="stHeader"] { background: transparent; }
+
+/* Gentle twinkle: two extra star layers fade in and out slowly, out of step, behind all content.
+   "isolation" keeps the layers (z-index -1) above the plum background but under the page. */
+@keyframes bg-twinkle { 0%, 100% { opacity: 0.12; } 50% { opacity: 1; } }
+[data-testid="stApp"] { isolation: isolate; }
+[data-testid="stApp"]::before, [data-testid="stApp"]::after {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; will-change: opacity; }
+[data-testid="stApp"]::before { background: url("app/static/twinkle-a.svg") 0 0 / 410px 410px repeat;
+                                animation: bg-twinkle 4.4s ease-in-out infinite; }
+[data-testid="stApp"]::after  { background: url("app/static/twinkle-b.svg") 0 0 / 590px 590px repeat;
+                                animation: bg-twinkle 6.1s ease-in-out -2.3s infinite; }
+@media (prefers-reduced-motion: reduce) {
+  [data-testid="stApp"]::before, [data-testid="stApp"]::after { animation: none; opacity: 0.6; }
+}
 /* Less empty space above the title (Streamlit's default is 6rem); the corner bar needs ~60px. */
 [data-testid="stMainBlockContainer"] { padding-top: 3rem; }
 [data-testid="stSidebarUserContent"] h2 { padding-top: 0; }
