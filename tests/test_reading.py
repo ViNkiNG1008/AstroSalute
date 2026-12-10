@@ -10,8 +10,8 @@ import httpx
 
 from jyotish.chart import compute_chart
 from jyotish.reading import (
-    GROQ_DEFAULT_MODEL, MODEL, ReadingRefused, build_system_prompt, build_user_message, groq_wait_seconds,
-    load_rules, stream_groq_reading, stream_reading,
+    GROQ_DEFAULT_MODEL, GROQ_SIMPLIFY_MODEL, MODEL, ReadingRefused, build_simplify_messages, build_system_prompt,
+    build_user_message, groq_wait_seconds, load_rules, stream_groq_reading, stream_groq_simple, stream_reading,
 )
 
 CHART = compute_chart(datetime(2000, 1, 1, 12, 0, tzinfo=timezone.utc), 28.6139, 77.2090).to_dict()
@@ -188,6 +188,31 @@ class GroqStreamTests(unittest.TestCase):
     def test_truncation_is_marked(self):
         client = FakeGroqClient([groq_chunk("Partial", finish_reason="length")])
         self.assertIn("cut off", "".join(stream_groq_reading(client, CHART, "career", "English")))
+
+
+
+class SimplifyTests(unittest.TestCase):
+    DETAILED = "## Career\nYou do well in service (10th lord Saturn in the 11th house)."
+
+    def test_second_step_uses_its_own_model_and_gets_the_detailed_reading(self):
+        client = FakeGroqClient([groq_chunk("You do well "), groq_chunk("helping people.", finish_reason="stop")])
+        text = "".join(stream_groq_simple(client, self.DETAILED, "English"))
+        self.assertEqual(text, "You do well helping people.")
+        req = client.request
+        self.assertEqual(req["model"], GROQ_SIMPLIFY_MODEL)
+        self.assertNotEqual(GROQ_SIMPLIFY_MODEL, GROQ_DEFAULT_MODEL)  # separate per-model limit on Groq
+        self.assertEqual(req["reasoning_effort"], "medium")
+        self.assertFalse(req["include_reasoning"])
+        self.assertIn(self.DETAILED, req["messages"][1]["content"])
+
+    def test_simplify_prompt_keeps_meaning_language_and_safety(self):
+        system = build_simplify_messages(self.DETAILED, "Hindi")[0]["content"]
+        self.assertIn("Devanagari", system)
+        for rule in ("Do not add any new claim", "What you can do", "Never suggest buying a gemstone",
+                     "Never predict death", "guidance to reflect on"):
+            self.assertIn(rule, system)
+        with self.assertRaises(ValueError):
+            build_simplify_messages(self.DETAILED, "French")
 
 
 if __name__ == "__main__":

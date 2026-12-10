@@ -4,6 +4,11 @@ Two providers share the same prompt:
 - Claude (paid, best quality)
 - Groq (free tier, open models) for low-cost testing
 
+With Groq the reading can be made in two steps on the same key: a large model
+studies the chart and writes a detailed reading, then a smaller model rewrites
+it in plain words. Groq counts limits per model, so the second step does not
+eat into the first one's budget.
+
 The model only interprets. Every position, aspect and dasha date comes from
 `Chart.to_dict()`; the prompt forbids the model from calculating anything.
 """
@@ -25,6 +30,9 @@ EFFORT = "medium"
 # Groq: override with GROQ_MODEL in secrets, e.g. "llama-3.3-70b-versatile".
 GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b"
 GROQ_MAX_TOKENS = 8000  # reading + the model's hidden reasoning
+# Step 2 of the two-step reading: a smaller, faster model with its own limit.
+GROQ_SIMPLIFY_MODEL = "openai/gpt-oss-20b"
+GROQ_SIMPLIFY_MAX_TOKENS = 6000
 
 PROVIDERS = {
     "groq": "Groq (free tier, open model)",
@@ -311,6 +319,27 @@ def stream_reading(
 CUT_OFF_NOTE = "\n\n*(The reading was cut off because it reached the length limit.)*"
 
 
+def _stream_groq(client: groq.Groq, model: str, messages: list[dict], max_tokens: int,
+                 reasoning_effort: str = "medium") -> Iterator[str]:
+    extra = {}
+    if model.startswith("openai/gpt-oss"):
+        # These models reason first; keep that out of the reply.
+        extra = {"include_reasoning": False, "reasoning_effort": reasoning_effort}
+    stream = client.chat.completions.create(
+        model=model, messages=messages, max_completion_tokens=max_tokens, stream=True, **extra,
+    )
+    finish_reason = None
+    for chunk in stream:
+        if not chunk.choices:
+            continue
+        choice = chunk.choices[0]
+        if choice.delta and choice.delta.content:
+            yield choice.delta.content
+        finish_reason = choice.finish_reason or finish_reason
+    if finish_reason == "length":
+        yield CUT_OFF_NOTE
+
+
 def stream_groq_reading(
     client: groq.Groq,
     chart_data: dict,
@@ -323,27 +352,61 @@ def stream_groq_reading(
 
     Raises groq.APIError subclasses for authentication, rate-limit and network problems.
     """
-    extra = {}
-    if model.startswith("openai/gpt-oss"):
-        # These models reason first; keep that out of the reply.
-        extra = {"include_reasoning": False, "reasoning_effort": "medium"}
-    stream = client.chat.completions.create(
-        model=model,
-        messages=[
-            {"role": "system", "content": build_system_prompt()},
-            {"role": "user", "content": build_user_message(chart_data, topic, language, question)},
-        ],
-        max_completion_tokens=GROQ_MAX_TOKENS,
-        stream=True,
-        **extra,
-    )
-    finish_reason = None
-    for chunk in stream:
-        if not chunk.choices:
-            continue
-        choice = chunk.choices[0]
-        if choice.delta and choice.delta.content:
-            yield choice.delta.content
-        finish_reason = choice.finish_reason or finish_reason
-    if finish_reason == "length":
-        yield CUT_OFF_NOTE
+    return _stream_groq(client, model, [
+        {"role": "system", "content": build_system_prompt()},
+        {"role": "user", "content": build_user_message(chart_data, topic, language, question)},
+    ], GROQ_MAX_TOKENS)
+
+
+SIMPLIFY_PROMPT = """You rewrite Vedic astrology readings for AstroSalute so that someone who knows \
+nothing about astrology understands them easily. You get a detailed reading \
+written by an astrologer for one person; rewrite it for that person.
+
+How to rewrite:
+- Keep the meaning. Do not add any new claim, planet, yoga, dosha, date or \
+prediction, and do not drop a caution or a date range that the reading gives.
+- Short sentences and everyday words, warm and friendly, addressed to "you". \
+Write as if explaining to a friend over tea.
+- Leave out the references in round brackets, such as "(10th lord Saturn in \
+the 11th house)". Keep at most a few astrology words where they help, and \
+explain each in a few plain words the first time (for example "Lagna, your \
+rising sign").
+- Keep it short: 250 to 400 words in all. Merge related parts into at most \
+5 short headings, each with 2 or 3 short sentences or bullet points. Keep the \
+most useful points and skip repeated or minor details.
+- Write dates as month and year, for example "January 2020 to February 2028", \
+never as 2020-01-24.
+- Do not rate planets as strong, medium or weak, and do not use words like \
+"exalted" or "debilitated"; say what it means instead, for example "this \
+side of life comes to you easily" or "this needs more patience".
+- After the headings, add a heading "What you can do" with 3 to 5 simple, \
+free, practical suggestions that follow from the reading (habits, ways of \
+working, a mantra, meditation, service, charity). Never suggest buying a \
+gemstone, a puja or anything paid.
+- The very last line, after "What you can do", says the reading is guidance \
+to reflect on, not a prediction to rely on.
+- Never predict death, lifespan, accidents, serious illness, infertility, \
+divorce or separation, and do not use fear, even if the original does.
+- {language}
+- Reply with the rewritten reading only, with no note about the rewriting.
+"""
+
+
+def build_simplify_messages(detailed: str, language: str) -> list[dict]:
+    if language not in LANGUAGES:
+        raise ValueError(f"Unknown language: {language}")
+    return [
+        {"role": "system", "content": SIMPLIFY_PROMPT.format(language=LANGUAGES[language])},
+        {"role": "user", "content": f"<detailed_reading>\n{detailed.strip()}\n</detailed_reading>"},
+    ]
+
+
+def stream_groq_simple(
+    client: groq.Groq,
+    detailed: str,
+    language: str,
+    model: str = GROQ_SIMPLIFY_MODEL,
+) -> Iterator[str]:
+    """Step 2: rewrite a detailed reading in plain words, on a separate model's limit."""
+    return _stream_groq(client, model, build_simplify_messages(detailed, language),
+                        GROQ_SIMPLIFY_MAX_TOKENS)

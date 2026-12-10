@@ -2,6 +2,10 @@
 
 import unittest
 from datetime import date, time
+from unittest import mock
+
+import groq
+import httpx
 
 from streamlit.testing.v1 import AppTest
 
@@ -83,6 +87,73 @@ class FlowTests(unittest.TestCase):
         self.click("choice-yes")
         self.assertTrue(any("Birth time unknown" in str(i.value) for i in at.info))
         self.assertIn("(time unknown)", text_of(at))
+
+    def go_to_reading(self):
+        self.at.secrets["GROQ_API_KEY"] = "gsk_test_not_a_real_key"
+        self.fill_details()
+        self.click("next-details")
+        self.click("choice-yes")
+        self.click("charts-skip")
+        self.assertIn("Step 4 · AI reading", text_of(self.at))
+
+    def test_two_step_reading_shows_simple_text_and_keeps_detailed(self):
+        calls = []
+
+        def fake_detailed(client, data, topic, language, question="", model=""):
+            calls.append(("detailed", topic, language))
+            yield "Detailed: Saturn (10th lord in the 11th house)."
+
+        def fake_simple(client, detailed, language):
+            calls.append(("simple", detailed, language))
+            yield "Simple: you do well with steady work."
+
+        with mock.patch("jyotish.reading.stream_groq_reading", fake_detailed), \
+                mock.patch("jyotish.reading.stream_groq_simple", fake_simple):
+            self.go_to_reading()
+            self.assertTrue(self.at.toggle(key="simple-words").value)  # on by default
+            self.click("generate-reading")
+        self.assertEqual(calls[0], ("detailed", "personality", "English"))
+        self.assertEqual(calls[1], ("simple", "Detailed: Saturn (10th lord in the 11th house).", "English"))
+        self.assertIn("Simple: you do well with steady work.", text_of(self.at))
+        expander = [e for e in self.at.expander if e.label.startswith("Detailed reading")]
+        self.assertEqual(len(expander), 1)
+        self.assertIn("Saturn", "".join(str(m.value) for m in expander[0].markdown))
+
+        self.at.run()  # shown again from memory on the next rerun, without new AI calls
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Simple: you do well with steady work.", text_of(self.at))
+        self.assertTrue(any(e.label.startswith("Detailed reading") for e in self.at.expander))
+
+    def test_simple_step_failure_falls_back_to_detailed(self):
+        def fake_detailed(*args, **kwargs):
+            yield "Detailed reading text."
+
+        def failing_simple(*args, **kwargs):
+            response = httpx.Response(500, request=httpx.Request("POST", "https://api.groq.test"))
+            raise groq.InternalServerError("server error", response=response, body=None)
+            yield  # pragma: no cover
+
+        with mock.patch("jyotish.reading.stream_groq_reading", fake_detailed), \
+                mock.patch("jyotish.reading.stream_groq_simple", failing_simple):
+            self.go_to_reading()
+            self.click("generate-reading")
+        self.assertIn("Detailed reading text.", text_of(self.at))
+        self.assertTrue(any("simple version" in str(i.value) for i in self.at.info))
+
+    def test_detailed_only_when_simple_words_off(self):
+        calls = []
+
+        def fake_detailed(*args, **kwargs):
+            calls.append("detailed")
+            yield "Only detailed."
+
+        with mock.patch("jyotish.reading.stream_groq_reading", fake_detailed), \
+                mock.patch("jyotish.reading.stream_groq_simple", lambda *a, **k: calls.append("simple")):
+            self.go_to_reading()
+            self.at.toggle(key="simple-words").set_value(False).run()
+            self.click("generate-reading")
+        self.assertEqual(calls, ["detailed"])
+        self.assertIn("Only detailed.", text_of(self.at))
 
     def test_next_disabled_until_place_given(self):
         self.use_classic_form()

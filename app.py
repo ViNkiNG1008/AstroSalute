@@ -28,7 +28,7 @@ from jyotish.analysis import Analysis, analyse, reading_data
 from jyotish.location import Place, local_to_utc, search_places, timezone_for
 from jyotish.reading import (
     GROQ_DEFAULT_MODEL, LANGUAGES, PROVIDERS, TOPICS, ReadingRefused, groq_wait_seconds, stream_groq_reading,
-    stream_reading,
+    stream_groq_simple, stream_reading,
 )
 from jyotish.guide import (
     COLUMN_HELP, GLOSSARY, HOUSE_SHORT, HOW_TO_READ, big_three_html, color_planets, explain_house, lesson_cards,
@@ -939,6 +939,11 @@ def reading_section(chart: Chart, time_unknown: bool = False) -> None:
     providers = list(PROVIDERS)
     default = providers.index("claude") if claude_key and not groq_key else providers.index("groq")
     provider = st.radio("AI model", providers, index=default, format_func=PROVIDERS.get, horizontal=True)
+    simple = provider == "groq" and st.toggle(
+        "Explain in simple words", value=True, key="simple-words",
+        help="Two steps: a large AI model studies your chart and writes a detailed reading, then a second "
+             "model rewrites it in everyday words with practical suggestions. Takes a little longer.",
+    )
 
     left, right = st.columns([2, 1])
     topic = left.selectbox("Topic", list(TOPICS), format_func=TOPICS.get)
@@ -949,14 +954,16 @@ def reading_section(chart: Chart, time_unknown: bool = False) -> None:
 
     # A saved reading is shown again only if nothing it depends on has changed.
     key = (chart.birth_utc, chart.latitude, chart.longitude, chart.ayanamsa_name,
-           chart.node_type, provider, topic, language, question.strip())
-    clicked = st.button("Generate reading", type="primary", disabled=topic == "question" and not question.strip())
+           chart.node_type, provider, simple, topic, language, question.strip())
+    clicked = st.button("Generate reading", type="primary", key="generate-reading",
+                        disabled=topic == "question" and not question.strip())
 
     if not clicked:
         saved = st.session_state.get("reading")
         if saved and saved["key"] == key:
-            with st.container(key="reading-text"):
-                st.markdown(color_planets(saved["text"]))
+            panel = st.container(key="reading-text")
+            panel.markdown(color_planets(saved["text"]))
+            show_detailed(panel, saved.get("detailed", ""))
         return
     if provider == "groq" and not groq_key:
         st.error(MISSING_KEY_HELP["groq"])
@@ -978,22 +985,33 @@ def reading_section(chart: Chart, time_unknown: bool = False) -> None:
         return stream_reading(claude_client(claude_key), data, topic, language, question)
 
     try:
-        for attempt in range(GROQ_ATTEMPTS):
-            try:
-                with st.spinner("The AI is studying the chart..."):
-                    stream = start_stream()
-                    first = next(stream, "")  # wait for the first words inside the spinner
-                break
-            except groq.APIStatusError as exc:
-                # Free tier busy this minute: wait for the budget to refill instead of failing.
-                wait = groq_wait_seconds(exc) if attempt + 1 < GROQ_ATTEMPTS else None
-                if wait is None:
-                    raise
-                with st.spinner(f"The free AI service is busy with another reading. Waiting about {wait} "
-                                "seconds, then trying again automatically..."):
-                    clock.sleep(wait)
-        text = show_stream(_prepend(first, stream))
-        st.session_state.reading = {"key": key, "text": text}
+        if not simple:
+            stream = start_with_retries(start_stream, "The AI is studying the chart...")
+            panel = st.container(key="reading-text")
+            text = show_stream(stream, panel.empty())
+            st.session_state.reading = {"key": key, "text": text}
+            return
+
+        # Step 1: the large model studies the chart. Step 2: a second model (its own limit) simplifies.
+        step_one = "Step 1 of 2: the AI is studying your chart..."
+        stream = start_with_retries(start_stream, step_one)
+        with st.spinner(step_one):
+            detailed = "".join(stream)
+        panel = st.container(key="reading-text")
+        box = panel.empty()
+        try:
+            simple_stream = start_with_retries(
+                lambda: stream_groq_simple(groq_client(groq_key), detailed, language),
+                "Step 2 of 2: putting it into simple words...",
+            )
+            text = show_stream(simple_stream, box)
+        except groq.APIError:
+            # The detailed reading is still good: show it rather than nothing.
+            st.info("Could not make the simple version just now, so here is the detailed reading.")
+            text, detailed = detailed, ""
+            box.markdown(color_planets(text))
+        st.session_state.reading = {"key": key, "text": text, "detailed": detailed}
+        show_detailed(panel, detailed)
     except ReadingRefused as exc:
         st.warning(str(exc))
     except (anthropic.AuthenticationError, groq.AuthenticationError):
@@ -1022,9 +1040,34 @@ def reading_section(chart: Chart, time_unknown: bool = False) -> None:
         st.error(MISSING_KEY_HELP["claude"])
 
 
-def show_stream(chunks) -> str:
-    """Show the reading as it arrives, with planet names coloured. Returns the plain text."""
-    box = st.container(key="reading-text").empty()  # on its own backing panel (see PAGE_CSS)
+def start_with_retries(start, spinner_text: str):
+    """Start a Groq or Claude stream and wait for its first words, retrying while Groq's free tier is busy."""
+    for attempt in range(GROQ_ATTEMPTS):
+        try:
+            with st.spinner(spinner_text):
+                stream = start()
+                first = next(stream, "")  # wait for the first words inside the spinner
+            return _prepend(first, stream)
+        except groq.APIStatusError as exc:
+            # Free tier busy this minute: wait for the budget to refill instead of failing.
+            wait = groq_wait_seconds(exc) if attempt + 1 < GROQ_ATTEMPTS else None
+            if wait is None:
+                raise
+            with st.spinner(f"The free AI service is busy with another reading. Waiting about {wait} "
+                            "seconds, then trying again automatically..."):
+                clock.sleep(wait)
+
+
+def show_detailed(panel, detailed: str) -> None:
+    if detailed:
+        with panel.expander("Detailed reading, with the chart placements behind each point"):
+            st.markdown(color_planets(detailed))
+
+
+def show_stream(chunks, box) -> str:
+    """Show the reading in `box` as it arrives, with planet names coloured. Returns the plain text.
+
+    `box` is an st.empty() inside the reading panel (see PAGE_CSS)."""
     text, last = "", 0.0
     for chunk in chunks:
         text += chunk
