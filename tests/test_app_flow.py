@@ -155,6 +155,32 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(calls, ["detailed"])
         self.assertIn("Only detailed.", text_of(self.at))
 
+    def test_place_from_built_in_list(self):
+        self.use_classic_form()
+        with mock.patch("jyotish.location.search_places", side_effect=AssertionError("no network")):
+            self.at.text_input(key="f_place_query").set_value("Banaras").run()
+        self.assertFalse(self.at.exception)
+        choice = self.at.selectbox(key="f_place_choice")
+        self.assertEqual(choice.options[0], "Varanasi, Uttar Pradesh, India")
+        self.assertFalse(self.at.button(key="next-details").disabled)
+        self.click("next-details")
+        self.assertIn("Varanasi, Uttar Pradesh, India", text_of(self.at))
+
+    def test_village_falls_back_to_openstreetmap(self):
+        from jyotish.location import Place
+        village = Place("Chakia Khurd, Ballia, Uttar Pradesh, India", 25.8, 84.1)
+        self.use_classic_form()
+        with mock.patch("jyotish.location.search_places", return_value=[village]) as osm:
+            self.at.text_input(key="f_place_query").set_value("Chakia Khurd").run()
+            self.assertTrue(self.at.button(key="next-details").disabled)  # not in the built-in list
+            osm.assert_not_called()  # OpenStreetMap only when asked
+            self.click("place-wide")
+            osm.assert_called_once_with("Chakia Khurd")
+        self.assertEqual(self.at.selectbox(key="f_place_choice").options, [village.name])
+        self.assertFalse(self.at.button(key="next-details").disabled)
+        self.click("next-details")
+        self.assertIn("Chakia Khurd", text_of(self.at))
+
     def test_next_disabled_until_place_given(self):
         self.use_classic_form()
         self.assertTrue(self.at.button(key="next-details").disabled)

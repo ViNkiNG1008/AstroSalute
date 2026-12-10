@@ -25,6 +25,7 @@ from jyotish.chart import (
     AYANAMSAS, NODE_TYPES, SIGNS, VARGAS, Chart, compute_chart, format_dms, sign_label,
 )
 from jyotish.analysis import Analysis, analyse, reading_data
+from jyotish import places
 from jyotish.location import Place, local_to_utc, search_places, timezone_for
 from jyotish.reading import (
     GROQ_DEFAULT_MODEL, LANGUAGES, PROVIDERS, TOPICS, ReadingRefused, groq_wait_seconds, stream_groq_reading,
@@ -58,6 +59,7 @@ FORM_DEFAULTS = {
     "f_lat": 28.6139,
     "f_lon": 77.2090,
     "f_place_query": "",
+    "f_place_wide": False,  # True after "Search OpenStreetMap": small villages are not in the built-in list
     "f_override": False,
     "f_offset": 5.5,
 }
@@ -226,9 +228,16 @@ st.set_page_config(page_title="AstroSalute", page_icon=str(LOGO_FILE), layout="w
 
 # ---------------------------------------------------------------- helpers
 
-@st.cache_data(show_spinner="Looking up place...", ttl=24 * 3600)
-def cached_place_search(query: str) -> list[Place]:
+@st.cache_data(show_spinner="Searching OpenStreetMap...", ttl=24 * 3600)
+def cached_osm_search(query: str) -> list[Place]:
     return search_places(query)
+
+
+def find_places(query: str, wide: bool) -> list[Place]:
+    """The built-in list (instant, no limits), or OpenStreetMap when the user asks for a wider search.
+
+    Raises GeopyError if OpenStreetMap cannot be reached."""
+    return cached_osm_search(query) if wide else places.search(query)
 
 
 def secret(name: str) -> str | None:
@@ -320,7 +329,7 @@ def inputs_from_form() -> dict | None:
         if not query:
             return None
         try:
-            matches = cached_place_search(query)
+            matches = find_places(query, s.get("f_place_wide", False))
         except GeopyError:
             return None
         if not matches:
@@ -440,22 +449,42 @@ def place_fields() -> bool:
         return True
     query = st.text_input(
         "Birth place", key="f_place_query", placeholder="e.g. Varanasi, Uttar Pradesh",
-        on_change=lambda: st.session_state.pop("f_place_choice", None),
+        live=True,  # suggestions while typing; the built-in list answers instantly
+        on_change=new_place_query,
     ).strip()
     if not query:
         return False
+    wide = st.session_state.get("f_place_wide", False)
+    if len(query) < places.MIN_QUERY and not wide:
+        return False
     try:
-        matches = cached_place_search(query)
+        matches = find_places(query, wide)
     except GeopyError as exc:
         st.error(f"Place lookup failed ({exc}). Try again or enter coordinates manually.")
         return False
     if not matches:
-        st.warning("No place found. Add the district or state, or enter coordinates manually.")
+        if wide:
+            st.warning("No place found on OpenStreetMap either. Try another spelling, a nearby town, "
+                       "or enter coordinates manually.")
+        else:
+            st.caption("Not in the built-in list of towns and cities. Small villages are found on OpenStreetMap.")
+            st.button("Search OpenStreetMap", key="place-wide", icon=":material/travel_explore:",
+                      on_click=lambda: st.session_state.update(f_place_wide=True, f_place_choice=0))
         return False
     if st.session_state.get("f_place_choice", 0) >= len(matches):
         st.session_state.f_place_choice = 0
     st.selectbox("Matching places", range(len(matches)), key="f_place_choice", format_func=lambda i: matches[i].name)
+    if wide:
+        st.caption("Results from OpenStreetMap.")
+    else:
+        st.button("Not in this list? Search OpenStreetMap", key="place-wide", type="tertiary",
+                  on_click=lambda: st.session_state.update(f_place_wide=True, f_place_choice=0))
     return True
+
+
+def new_place_query() -> None:
+    st.session_state.pop("f_place_choice", None)
+    st.session_state.f_place_wide = False  # each new search starts with the built-in list
 
 
 def timezone_fields() -> None:
@@ -580,8 +609,8 @@ def guided_setup() -> None:
                                           on_click=time_not_known)
                     st.form_submit_button("Continue →", type="primary", key="setup-next-2", on_click=time_known)
         elif card == 3:
-            guide_says("Last one! <b>Where were you born?</b> Type your town or city and press Enter, then pick "
-                       "it from the list.")
+            guide_says("Last one! <b>Where were you born?</b> Start typing your town or city, then pick it "
+                       "from the list. Hindi names work too.")
             found = place_fields()
             with st.container(horizontal=True, horizontal_alignment="distribute"):
                 st.button("← Back", key="setup-back-3", on_click=set_card, args=(2,))
@@ -1127,7 +1156,8 @@ def main() -> None:
     st.caption(
         "Astrology is a traditional belief system. It is not scientifically shown to predict "
         "personality or events, so treat readings as guidance, not fact. This prototype does not "
-        "save birth details; the place name is sent to OpenStreetMap to find its coordinates."
+        "save birth details. Places are found in a built-in list (place data from GeoNames, CC BY 4.0); "
+        "only if you choose \"Search OpenStreetMap\" is the place name sent to OpenStreetMap."
     )
     if st.session_state.pop("scroll_top", False):
         scroll_to_top()
