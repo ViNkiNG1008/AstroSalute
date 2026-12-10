@@ -6,10 +6,11 @@ Astrologers can edit the wording in this file.
 
 from __future__ import annotations
 
+import re
 from datetime import date
 
 from jyotish.analysis import DUSTHANAS, HOUSE_TOPICS, Analysis, nth
-from jyotish.chart import SIGNS, Chart, sign_label
+from jyotish.chart import SIGNS, Chart, format_dms, nakshatra_of, sign_label
 from jyotish.render import ABBREVIATIONS, lesson_svg
 
 HOUSE_SHORT = {
@@ -39,6 +40,39 @@ SIGN_NATURE = [
     "independent, humane and unconventional",       # Aquarius
     "gentle, imaginative and spiritual",            # Pisces
 ]
+
+# "︎" asks for the plain text symbol, not a coloured emoji.
+SIGN_GLYPHS = [g + "︎" for g in "♈♉♊♋♌♍♎♏♐♑♒♓"]
+
+NAKSHATRA_NATURE = {
+    "Ashwini": "quick, energetic and a natural healer",
+    "Bharani": "intense, responsible and creative",
+    "Krittika": "sharp, determined and honest",
+    "Rohini": "charming, artistic and steady",
+    "Mrigashira": "curious, searching and gentle",
+    "Ardra": "deep-thinking and able to transform",
+    "Punarvasu": "optimistic and quick to bounce back",
+    "Pushya": "nurturing, wise and dependable",
+    "Ashlesha": "perceptive, strategic and intuitive",
+    "Magha": "dignified, proud of family and roots",
+    "Purva Phalguni": "warm, fun-loving and creative",
+    "Uttara Phalguni": "generous, reliable and a good partner",
+    "Hasta": "skilful, clever and good with the hands",
+    "Chitra": "stylish, creative and a builder",
+    "Swati": "independent, flexible and balanced",
+    "Vishakha": "goal-driven and determined",
+    "Anuradha": "loyal, devoted and organised",
+    "Jyeshtha": "protective, responsible and a leader",
+    "Mula": "truth-seeking, getting to the root of things",
+    "Purva Ashadha": "confident, persuasive and hopeful",
+    "Uttara Ashadha": "principled, with lasting success",
+    "Shravana": "a good listener and lifelong learner",
+    "Dhanishta": "ambitious, rhythmic and generous",
+    "Shatabhisha": "independent, a healer and researcher",
+    "Purva Bhadrapada": "intense, idealistic and deep",
+    "Uttara Bhadrapada": "calm, wise and self-controlled",
+    "Revati": "gentle, kind and a guide to others",
+}
 
 PLANET_NATURE = {
     "Sun": "confidence, authority and the father",
@@ -152,6 +186,75 @@ D9 marriage and inner strength, D10 career.
 **To read a house:** look at its sign, the planets sitting in it, and where its lord sits.
 The *Explore your chart* section below does this for you, house by house.
 """
+
+
+# Each planet's traditional Jyotish colour, brightened to stand out on the plum background.
+PLANET_COLORS = {
+    "Sun": "#FF9A5A",      # copper / saffron
+    "Moon": "#C9DCFF",     # pearl white-blue
+    "Mars": "#FF6B6B",     # red
+    "Mercury": "#6EDB8F",  # green
+    "Jupiter": "#FFD54F",  # yellow
+    "Venus": "#FF9FD2",    # white-pink
+    "Saturn": "#82A8FF",   # dark blue
+    "Rahu": "#B4BCCB",     # smoky grey
+    "Ketu": "#D9B48A",     # smoky brown
+}
+# Hindi names (Devanagari), longest first so "चंद्रमा" wins over "चंद्र".
+PLANET_NAMES_HINDI = {
+    "Sun": ["सूर्य", "सूरज"],
+    "Moon": ["चंद्रमा", "चन्द्रमा", "चंद्र", "चन्द्र"],
+    "Mars": ["मंगल"],
+    "Mercury": ["बुध"],
+    "Jupiter": ["बृहस्पति", "गुरु"],
+    "Venus": ["शुक्र"],
+    "Saturn": ["शनि"],
+    "Rahu": ["राहु"],
+    "Ketu": ["केतु"],
+}
+_NAME_TO_PLANET = {name: planet for planet in PLANET_COLORS for name in [planet, *PLANET_NAMES_HINDI[planet]]}
+# Whole words only: "Sunday" and "शनिवार" (Saturday) are left alone; "Jupiter's" is coloured.
+_PLANET_PATTERN = re.compile(
+    r"(?<![\wऀ-ॿ])("
+    + "|".join(sorted(map(re.escape, _NAME_TO_PLANET), key=len, reverse=True))
+    + r")(?![\wऀ-ॿ])"
+)
+
+
+def color_planets(text: str) -> str:
+    """Colour every planet name in a reading, using Streamlit's safe :color[...] markdown (no raw HTML)."""
+    def paint(match: re.Match) -> str:
+        name = match.group(1)
+        return f':color[{name}]{{foreground="{PLANET_COLORS[_NAME_TO_PLANET[name]]}"}}'
+    return _PLANET_PATTERN.sub(paint, text)
+
+
+def big_three_html(chart: Chart) -> str:
+    """Three summary cards: Lagna, Moon sign and birth nakshatra, each with a one-line meaning."""
+    asc, moon = chart.ascendant_sign, chart.planet("Moon")
+    asc_nak, asc_pada, _ = nakshatra_of(chart.ascendant)
+    moon_nak, moon_pada, moon_nak_lord = moon.nakshatra
+    cards = [
+        ("Lagna · rising sign", SIGN_GLYPHS[asc], SIGNS[asc][0],
+         f"{SIGNS[asc][1]} · {format_dms(chart.ascendant % 30)} · {asc_nak} pada {asc_pada}",
+         f"You meet the world in {_with_article(SIGN_NATURE[asc])} way."),
+        ("Moon sign · your mind", SIGN_GLYPHS[moon.sign_index], SIGNS[moon.sign_index][0],
+         f"{SIGNS[moon.sign_index][1]} · {format_dms(moon.degree_in_sign)} · in your {nth(moon.house)} house",
+         f"Emotionally you are {SIGN_NATURE[moon.sign_index]}."),
+        ("Birth star · nakshatra", "★", moon_nak, f"pada {moon_pada} · ruled by {moon_nak_lord}",
+         f"Often {NAKSHATRA_NATURE[moon_nak]}."),
+    ]
+    return '<div class="as-big3">' + "".join(
+        f'<div><div class="label">{label}</div>'
+        f'<div class="main"><span class="glyph">{glyph}</span>{name}</div>'
+        f'<div class="small">{small}</div><div class="meaning">{meaning}</div></div>'
+        for label, glyph, name, small, meaning in cards
+    ) + "</div>"
+
+
+def _with_article(phrase: str) -> str:
+    """'proud, warm…' -> 'a proud, warm…'; 'independent…' -> 'an independent…'."""
+    return ("an " if phrase[:1] in "aeiou" else "a ") + phrase
 
 
 def _house_number(topic: str) -> int:

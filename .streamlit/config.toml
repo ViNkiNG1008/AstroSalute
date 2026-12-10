@@ -1,2 +1,22 @@
 [browser]
 gatherUsageStats = false
+
+# Serve files in ./static (the sparkle background images) at app/static/...
+[server]
+enableStaticServing = true
+
+# Hide the developer toolbar (Deploy button, rerun/settings menu) from visitors.
+[client]
+toolbarMode = "minimal"
+
+# Mystic plum theme with a saffron-gold accent.
+[theme]
+base = "dark"
+primaryColor = "#E8A33D"
+backgroundColor = "#2A0B2E"
+secondaryBackgroundColor = "#3D1642"
+textColor = "#ECE6D6"
+linkColor = "#F2C66D"
+borderColor = "#5A2A5E"
+baseRadius = "medium"
+headingFont = "Marcellus:https://fonts.googleapis.com/css2?family=Marcellus&display=swap, serif"

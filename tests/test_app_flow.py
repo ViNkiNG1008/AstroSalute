@@ -16,6 +16,11 @@ class FlowTests(unittest.TestCase):
         self.at.secrets["APP_PASSWORD"] = ""  # no password gate in tests
         self.at.run()
         self.assertFalse(self.at.exception)
+        # The app opens on the welcome screen; Start leads to step 1.
+        self.assertIn("Discover your Vedic birth chart", text_of(self.at))
+        self.assertFalse(any(b.key and b.key.startswith("nav-") for b in self.at.button))  # no progress bar yet
+        self.click("welcome-start")
+        self.assertIn("Step 1 · Birth details", text_of(self.at))
 
     def fill_details(self, name="Asha"):
         at = self.at
@@ -46,6 +51,8 @@ class FlowTests(unittest.TestCase):
         self.assertTrue(any("Planets" in str(m.value) for m in self.at.markdown))
         self.assertIn("Yogas and doshas in your chart", text_of(self.at))
         self.assertIn("Sade Sati", text_of(self.at))
+        self.assertIn("Lagna · rising sign", text_of(self.at))  # Big Three cards
+        self.assertIn("Birth star · nakshatra", text_of(self.at))
         # Guide: how-to-read, glossary, and the house explorer (house 1 by default).
         expanders = [e.label for e in self.at.expander]
         self.assertTrue(any("How to read this chart" in label for label in expanders))

@@ -20,7 +20,7 @@ import streamlit as st
 from geopy.exc import GeopyError
 
 from jyotish.chart import (
-    AYANAMSAS, NODE_TYPES, SIGNS, VARGAS, Chart, compute_chart, format_dms, nakshatra_of, sign_label,
+    AYANAMSAS, NODE_TYPES, SIGNS, VARGAS, Chart, compute_chart, format_dms, sign_label,
 )
 from jyotish.analysis import Analysis, analyse, reading_data
 from jyotish.location import Place, local_to_utc, search_places, timezone_for
@@ -28,7 +28,9 @@ from jyotish.reading import (
     GROQ_DEFAULT_MODEL, LANGUAGES, PROVIDERS, TOPICS, ReadingRefused, groq_wait_seconds, stream_groq_reading,
     stream_reading,
 )
-from jyotish.guide import COLUMN_HELP, GLOSSARY, HOUSE_SHORT, HOW_TO_READ, explain_house, lesson_cards
+from jyotish.guide import (
+    COLUMN_HELP, GLOSSARY, HOUSE_SHORT, HOW_TO_READ, big_three_html, color_planets, explain_house, lesson_cards,
+)
 from jyotish.render import house_map_svg, north_indian_svg
 
 GROQ_ATTEMPTS = 3  # first try + up to two automatic waits when the free tier is busy
@@ -40,7 +42,7 @@ MISSING_KEY_HELP = {
             "`.streamlit/secrets.toml` (or the app's Secrets on Streamlit Cloud), then restart the app.",
 }
 
-STEPS = ["details", "choice", "charts", "learn", "reading"]
+STEPS = ["welcome", "details", "choice", "charts", "learn", "reading"]
 PROGRESS = [("Details", {"details"}), ("Charts", {"choice", "charts"}), ("How to read", {"learn"}),
             ("AI reading", {"reading"})]
 NAV_TARGETS = ["details", "charts", "learn", "reading"]  # where clicking each progress circle goes
@@ -81,16 +83,71 @@ PAGE_CSS = """
 .lsn-glow { opacity: 0.12; animation: lsn-glow 1.8s ease-in-out infinite; }
 .lsn-arrow { stroke-dasharray: 1; stroke-dashoffset: 1; animation: lsn-draw 1.1s ease-in-out 0.4s forwards; }
 [class*="st-key-lesson-card-"] { animation: as-slide-fwd 0.4s cubic-bezier(.2,.7,.2,1) both; }
+/* Keep the lesson one compact card on wide screens instead of spreading edge to edge. */
+[class*="st-key-step-learn-"] { max-width: 960px; }
+.lsn-svg { display: block; margin: 0 auto; max-width: 400px !important; }
 .as-dots { display: flex; gap: 7px; align-items: center; }
 .as-dots span { width: 9px; height: 9px; border-radius: 50%; background: currentColor; opacity: 0.25;
                 transition: all 0.3s; }
-.as-dots span.on { width: 22px; border-radius: 5px; background: #ff4b4b; opacity: 1; }
+.as-dots span.on { width: 22px; border-radius: 5px; background: #E8A33D; opacity: 1; }
 @media (prefers-reduced-motion: reduce) {
   .lsn-draw > *, .lsn-pop, .lsn-fade, .lsn-glow, .lsn-arrow, [class*="st-key-lesson-card-"] {
     animation: none !important; opacity: 1; stroke-dashoffset: 0; transform: none; }
   .lsn-glow { opacity: 0.25; }
 }
 [data-testid="stMain"] { overflow-x: hidden; }
+
+/* Mystic plum background: gold sparkles (dots and four-point stars) over a soft magenta glow.
+   Two sparkle tiles of different sizes overlap so the pattern doesn't look repeated. */
+[data-testid="stApp"] {
+  background-color: #2A0B2E;
+  background-image:
+    url("app/static/sparkles-small.svg"),
+    url("app/static/sparkles-large.svg"),
+    radial-gradient(ellipse 120% 60% at 50% -12%, rgba(190, 60, 150, .40), transparent 62%);
+  background-size: 360px 360px, 530px 530px, 100% 100%;
+  background-attachment: fixed;
+}
+[data-testid="stHeader"] { background: transparent; }
+/* Less empty space above the title (Streamlit's default is 6rem); the corner bar needs ~60px. */
+[data-testid="stMainBlockContainer"] { padding-top: 3rem; }
+[data-testid="stSidebarUserContent"] h2 { padding-top: 0; }
+
+/* Welcome screen */
+.as-hero { text-align: center; margin: 6px 0 22px; }
+.as-hero h2 { font-size: 2.1rem; margin-bottom: 0.4rem; }
+.as-hero p { opacity: 0.8; max-width: 560px; margin: 0 auto; }
+.as-cards { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; margin: 6px 0 18px; }
+.as-card { flex: 1 1 200px; max-width: 260px; padding: 18px 16px; text-align: center; border-radius: 14px;
+           background: rgba(62, 20, 66, 0.72); border: 1px solid #5A2A5E;
+           animation: lsn-pop 0.6s cubic-bezier(.2,.8,.2,1.1) both; }
+.as-card:nth-child(2) { animation-delay: 0.15s; }
+.as-card:nth-child(3) { animation-delay: 0.3s; }
+.as-card .icon { font-size: 2rem; line-height: 1.2; }
+.as-card h4 { margin: 6px 0 4px; color: #E8A33D; }
+.as-card p { font-size: 0.9rem; opacity: 0.8; margin: 0; }
+.as-trust { text-align: center; font-size: 0.85rem; opacity: 0.65; margin: 4px 0 16px; }
+.st-key-welcome-start button { font-size: 1.1rem; padding: 0.55rem 2.4rem; }
+
+/* AI reading on a soft, darker plum panel so the sparkles don't sit behind the words. */
+.st-key-reading-text { background: rgba(24, 5, 27, 0.5); border: 1px solid #5A2A5E; border-radius: 14px;
+                       padding: 20px 24px; margin-top: 8px; }
+@media (max-width: 640px) { .st-key-reading-text { padding: 14px 14px; } }
+
+/* "Big Three" cards on the charts page */
+.as-big3 { display: flex; gap: 12px; flex-wrap: wrap; margin: 6px 0 18px; }
+.as-big3 > div { flex: 1 1 180px; padding: 14px 16px; border-radius: 14px; background: rgba(62, 20, 66, 0.72);
+                 border: 1px solid #5A2A5E; border-top: 3px solid #E8A33D;
+                 animation: lsn-pop 0.5s cubic-bezier(.2,.8,.2,1.1) both; }
+.as-big3 > div:nth-child(2) { animation-delay: 0.1s; }
+.as-big3 > div:nth-child(3) { animation-delay: 0.2s; }
+.as-big3 .label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.65; }
+.as-big3 .main { font-size: 1.35rem; margin: 4px 0 2px; }
+.as-big3 .glyph { color: #E8A33D; font-size: 1.6rem; margin-right: 6px; }
+.as-big3 .small { font-size: 0.8rem; opacity: 0.6; }
+.as-big3 .meaning { font-size: 0.9rem; opacity: 0.85; margin-top: 6px; }
+[data-testid="stSidebar"] { background: rgba(34, 8, 38, 0.95); }
+h1 { letter-spacing: 0.02em; }
 
 /* Progress bar: three clickable steps joined by lines. */
 .st-key-as-progress { margin: 4px 0 18px; }
@@ -99,8 +156,8 @@ PAGE_CSS = """
 [class*="st-key-nav-"] button { padding: 4px 8px; min-height: 0; border-radius: 8px; }
 [class*="st-key-nav-"] button p { font-size: 1rem; }
 [class*="st-key-nav-"] button:not(:disabled) { cursor: pointer; }
-[class*="st-key-nav-"] button:not(:disabled):hover { background: rgba(255, 75, 75, 0.12); }
-[class*="st-key-nav-"][class*="-now"] button p { color: #ff4b4b; font-weight: 700; }
+[class*="st-key-nav-"] button:not(:disabled):hover { background: rgba(232, 163, 61, 0.14); }
+[class*="st-key-nav-"][class*="-now"] button p { color: #E8A33D; font-weight: 700; }
 [class*="st-key-nav-"][class*="-done"] button p { opacity: 0.85; }
 [class*="st-key-nav-"][class*="-todo"] button p { opacity: 0.6; }
 </style>
@@ -163,7 +220,7 @@ def password_ok() -> bool:
 
 def go(step: str) -> None:
     """Button callback: move to another step, sliding forward or back."""
-    current = st.session_state.get("step", "details")
+    current = st.session_state.get("step", "welcome")
     st.session_state.anim = "back" if STEPS.index(step) < STEPS.index(current) else "fwd"
     st.session_state.step = step
     st.session_state.scroll_top = True
@@ -272,6 +329,36 @@ def details_summary(inputs: dict, step: str) -> None:
             width="stretch",
         )
         st.button("Edit", key=f"edit-{step}", on_click=go, args=("details",))
+
+
+# ---------------------------------------------------------------- welcome
+
+WELCOME_CARDS = [
+    ("📜", "Your Vedic chart", "Exact planet positions from the Swiss Ephemeris: the D1, D2, D4, D9 and D10 charts, "
+                               "yogas, doshas and your dasha periods."),
+    ("🔭", "Learn to read it", "A short animated lesson, made from your own chart, shows what the houses, signs "
+                               "and planets mean."),
+    ("✨", "AI reading", "A personal reading on personality, career, marriage or your current period, in English "
+                        "or Hindi."),
+]
+
+
+def welcome_step() -> None:
+    cards = "".join(
+        f'<div class="as-card"><div class="icon">{icon}</div><h4>{title}</h4><p>{text}</p></div>'
+        for icon, title, text in WELCOME_CARDS
+    )
+    st.markdown(
+        '<div class="as-hero"><h2>Discover your Vedic birth chart</h2>'
+        "<p>Enter your date, time and place of birth. In about two minutes you get your chart, learn how to "
+        "read it, and receive a personal reading.</p></div>"
+        f'<div class="as-cards">{cards}</div>'
+        '<div class="as-trust">Swiss Ephemeris calculations · Classical Parashari rules · '
+        "Your birth details are not saved</div>",
+        unsafe_allow_html=True,
+    )
+    with st.container(horizontal=True, horizontal_alignment="center"):
+        st.button("Start →", type="primary", key="welcome-start", on_click=go, args=("details",))
 
 
 # ---------------------------------------------------------------- step 1: details
@@ -447,9 +534,8 @@ def explore_chart(chart: Chart, analysis: Analysis) -> None:
 
 
 def show_chart_details(chart: Chart, analysis: Analysis) -> None:
-    moon = chart.planet("Moon")
     current = chart.current_dasha()
-    asc_nak, asc_pada, _ = nakshatra_of(chart.ascendant)
+    st.markdown(big_three_html(chart), unsafe_allow_html=True)
 
     chart_col, info_col = st.columns([3, 2], gap="large")
     with chart_col:
@@ -468,12 +554,7 @@ def show_chart_details(chart: Chart, analysis: Analysis) -> None:
                        "the rest count anticlockwise.")
             st.markdown(HOW_TO_READ)
     with info_col:
-        summary = [
-            f"**Lagna (ascendant)**  \n{sign_label(chart.ascendant_sign)} {format_dms(chart.ascendant % 30)}"
-            f" · {asc_nak} pada {asc_pada}",
-            f"**Rashi (Moon sign)**  \n{sign_label(moon.sign_index)} {format_dms(moon.degree_in_sign)}"
-            f" · {moon.nakshatra[0]} pada {moon.nakshatra[1]}",
-        ]
+        summary = []  # Lagna, Moon sign and nakshatra are in the cards above
         if current:
             maha, antar = current
             summary.append(
@@ -618,22 +699,23 @@ def learn_step(chart: Chart) -> None:
 
     # A new key per card makes Streamlit rebuild it, which replays the animations.
     with st.container(key=f"lesson-card-{n}"):
-        art, words = st.columns([3, 2], gap="large", vertical_alignment="center")
+        art, words = st.columns([5, 4], gap="large", vertical_alignment="center")
         art.markdown(card["svg"], unsafe_allow_html=True)
         with words:
             st.caption(f"Card {n + 1} of {len(cards)}")
             st.markdown(f"### {card['title']}")
             st.markdown(card["body"])
-
-    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
-        st.button("← Back", key="lesson-back", disabled=n == 0, on_click=set_lesson, args=(n - 1,))
-        dots = "".join(f'<span class="{"on" if i == n else ""}"></span>' for i in range(len(cards)))
-        st.markdown(f'<div class="as-dots" aria-label="Card {n + 1} of {len(cards)}">{dots}</div>',
-                    unsafe_allow_html=True, width="content")
-        if n < len(cards) - 1:
-            st.button("Next →", type="primary", key="lesson-next", on_click=set_lesson, args=(n + 1,))
-        else:
-            st.button("Get my AI reading →", type="primary", key="lesson-done", on_click=go, args=("reading",))
+            # Back / dots / Next right under the text, where the reader's eyes already are.
+            with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+                st.button("← Back", key="lesson-back", disabled=n == 0, on_click=set_lesson, args=(n - 1,))
+                dots = "".join(f'<span class="{"on" if i == n else ""}"></span>' for i in range(len(cards)))
+                st.markdown(f'<div class="as-dots" aria-label="Card {n + 1} of {len(cards)}">{dots}</div>',
+                            unsafe_allow_html=True, width="content")
+                if n < len(cards) - 1:
+                    st.button("Next →", type="primary", key="lesson-next", on_click=set_lesson, args=(n + 1,))
+                else:
+                    st.button("Get my AI reading →", type="primary", key="lesson-done", on_click=go,
+                              args=("reading",))
 
     st.divider()
     with st.container(horizontal=True, horizontal_alignment="distribute"):
@@ -683,7 +765,8 @@ def reading_section(chart: Chart) -> None:
     if not clicked:
         saved = st.session_state.get("reading")
         if saved and saved["key"] == key:
-            st.markdown(saved["text"])
+            with st.container(key="reading-text"):
+                st.markdown(color_planets(saved["text"]))
         return
     if provider == "groq" and not groq_key:
         st.error(MISSING_KEY_HELP["groq"])
@@ -714,7 +797,7 @@ def reading_section(chart: Chart) -> None:
                 with st.spinner(f"The free AI service is busy with another reading. Waiting about {wait} "
                                 "seconds, then trying again automatically..."):
                     clock.sleep(wait)
-        text = st.write_stream(_prepend(first, stream))
+        text = show_stream(_prepend(first, stream))
         st.session_state.reading = {"key": key, "text": text}
     except ReadingRefused as exc:
         st.warning(str(exc))
@@ -744,6 +827,19 @@ def reading_section(chart: Chart) -> None:
         st.error(MISSING_KEY_HELP["claude"])
 
 
+def show_stream(chunks) -> str:
+    """Show the reading as it arrives, with planet names coloured. Returns the plain text."""
+    box = st.container(key="reading-text").empty()  # on its own backing panel (see PAGE_CSS)
+    text, last = "", 0.0
+    for chunk in chunks:
+        text += chunk
+        if clock.monotonic() - last > 0.12:  # redraw a few times a second, not on every tiny chunk
+            box.markdown(color_planets(text) + " ▌")
+            last = clock.monotonic()
+    box.markdown(color_planets(text))
+    return text
+
+
 def _prepend(first: str, rest):
     yield first
     yield from rest
@@ -753,7 +849,7 @@ def _prepend(first: str, rest):
 
 def main() -> None:
     st.html(PAGE_CSS)
-    st.title("AstroSalute")
+    st.title("AstroSalute", anchor=False)
     st.caption("Prototype · Vedic birth chart and AI reading from date, time and place of birth")
     if not password_ok():
         return
@@ -764,15 +860,18 @@ def main() -> None:
         node_type = st.selectbox("Rahu / Ketu", list(NODE_TYPES), key="s_node")
 
     keep_form_values()
-    step = st.session_state.get("step", "details")
+    step = st.session_state.get("step", "welcome")
     inputs = st.session_state.get("inputs")
-    if inputs is None and step != "details":
+    if inputs is None and step not in ("welcome", "details"):
         step = st.session_state.step = "details"
 
-    progress_bar(step)
+    if step != "welcome":
+        progress_bar(step)
     # A new container key per step makes Streamlit build it fresh, which replays the slide-in.
     with st.container(key=f"step-{step}-{st.session_state.get('anim', 'fwd')}"):
-        if step == "details":
+        if step == "welcome":
+            welcome_step()
+        elif step == "details":
             details_step()
         else:
             chart, meta = build_chart(inputs, ayanamsa, node_type)

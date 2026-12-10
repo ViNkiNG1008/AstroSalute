@@ -3,7 +3,9 @@
 import unittest
 
 from jyotish.analysis import analyse
-from jyotish.guide import COLUMN_HELP, GLOSSARY, HOUSE_SHORT, HOW_TO_READ, explain_house, lesson_cards
+from jyotish.guide import (
+    COLUMN_HELP, GLOSSARY, HOUSE_SHORT, HOW_TO_READ, big_three_html, color_planets, explain_house, lesson_cards,
+)
 from jyotish.render import house_map_svg
 from test_analysis import ARIES, CANCER, LEO, LIBRA, TAURUS, TODAY, make_chart
 
@@ -87,6 +89,62 @@ class LessonTests(unittest.TestCase):
         chart = make_chart(ARIES)
         card = next(c for c in lesson_cards(chart, analyse(chart, TODAY)) if c["title"] == "Every house has a lord")
         self.assertIn("The arrow shows", card["body"])
+
+
+class BigThreeTests(unittest.TestCase):
+    def test_cards_show_lagna_moon_and_nakshatra(self):
+        chart = make_chart(LEO, Moon=(TAURUS, 15))
+        html = big_three_html(chart)
+        self.assertEqual(html.count('class="label"'), 3)
+        self.assertIn("Leo", html)
+        self.assertIn("♌︎", html)        # Leo symbol, plain text style
+        self.assertIn("Taurus", html)          # Moon sign
+        self.assertIn("Rohini", html)          # Moon at Taurus 15° is in Rohini
+        self.assertIn("charming, artistic", html)
+        self.assertNotIn("\n\n", html)
+
+    def test_article_before_vowel(self):
+        # Aquarius lagna: "an independent…", never "a independent…".
+        self.assertIn("in an independent", big_three_html(make_chart(10)))
+        self.assertIn("in a proud", big_three_html(make_chart(LEO)))
+
+    def test_every_nakshatra_has_a_meaning(self):
+        from jyotish.chart import NAKSHATRAS
+        from jyotish.guide import NAKSHATRA_NATURE
+        self.assertEqual(set(NAKSHATRA_NATURE), set(NAKSHATRAS))
+
+
+class ColorPlanetsTests(unittest.TestCase):
+    def test_every_planet_gets_its_own_colour(self):
+        from jyotish.guide import PLANET_COLORS
+        for planet, colour in PLANET_COLORS.items():
+            self.assertEqual(color_planets(planet), f':color[{planet}]{{foreground="{colour}"}}')
+        self.assertEqual(len(set(PLANET_COLORS.values())), 9)
+
+    def test_whole_words_only(self):
+        text = "On Sunday, Sunita saw Mars's red glow; Jupiter, the Moon."
+        out = color_planets(text)
+        self.assertIn("On Sunday, Sunita", out)
+        self.assertIn(":color[Mars]", out)
+        self.assertIn(":color[Jupiter]", out)
+        self.assertIn(":color[Moon]", out)
+        self.assertNotIn(":color[Sun]", out)
+
+    def test_hindi_names_and_not_weekdays(self):
+        out = color_planets("चंद्रमा और शनि; शनिवार और गुरुवार; बृहस्पति, राहु-केतु")
+        self.assertIn(":color[चंद्रमा]", out)  # the longer name, not just "चंद्र"
+        self.assertIn(":color[शनि]", out)
+        self.assertIn("शनिवार", out)
+        self.assertIn("गुरुवार", out)
+        self.assertNotIn(":color[गुरु]", out)
+        self.assertIn(":color[बृहस्पति]", out)
+        self.assertIn(":color[राहु]", out)
+        self.assertIn(":color[केतु]", out)
+
+    def test_bold_and_headings_keep_their_markdown(self):
+        out = color_planets("### Venus in the 7th\n**Saturn** rules the 10th")
+        self.assertTrue(out.startswith("### :color[Venus]"))
+        self.assertIn("**:color[Saturn]", out)
 
 
 class GuideTextTests(unittest.TestCase):

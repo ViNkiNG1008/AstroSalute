@@ -65,10 +65,10 @@ def lesson_svg(
         'style="width:100%;max-width:440px;min-width:260px;height:auto;font-family:sans-serif" '
         f'role="img" aria-label="D1 chart, lesson view">',
         '<defs><marker id="lsn-head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" '
-        'orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#ff4b4b"/></marker></defs>',
+        'orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#E8A33D"/></marker></defs>',
     ]
     for i, house in enumerate(glow):
-        parts.append(f'<polygon points="{HOUSE_POLYGONS[house]}" fill="#ff4b4b" class="lsn-glow"{delay(i * 0.15)}/>')
+        parts.append(f'<polygon points="{HOUSE_POLYGONS[house]}" fill="#E8A33D" class="lsn-glow"{delay(i * 0.15)}/>')
     parts.append(f'<g fill="none" stroke="currentColor" stroke-width="1.5"'
                  f'{" class=" + chr(34) + "lsn-draw" + chr(34) if draw else ""}>{frame}</g>')
 
@@ -121,7 +121,7 @@ def lesson_svg(
         trim = min(26, length / 3)  # start and stop short of the labels
         ux, uy = (x2 - x1) / length * trim, (y2 - y1) / length * trim
         x1, y1, x2, y2 = x1 + ux, y1 + uy, x2 - ux, y2 - uy
-        parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="#ff4b4b" stroke-width="3" '
+        parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="#E8A33D" stroke-width="3" '
                      f'stroke-linecap="round" marker-end="url(#lsn-head)" pathLength="1" class="lsn-arrow"/>')
     parts.append("</svg>")
     return "".join(parts)
@@ -139,7 +139,7 @@ def house_map_svg(labels: dict[int, str]) -> str:
         '<polygon points="200,1 399,200 200,399 1,200"/>',
         "</g>",
         # House 1 highlighted: that is where every reading starts.
-        '<polygon points="200,6 296,100 200,194 104,100" fill="#ff4b4b" opacity="0.18"/>',
+        '<polygon points="200,6 296,100 200,194 104,100" fill="#E8A33D" opacity="0.18"/>',
     ]
     for house in range(1, 13):
         cx, cy = _TEXT_CENTER[house]
