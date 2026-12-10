@@ -10,9 +10,12 @@ import httpx
 
 from jyotish.chart import compute_chart
 from jyotish.reading import (
-    GROQ_DEFAULT_MODEL, GROQ_SIMPLIFY_MODEL, MODEL, ReadingRefused, build_simplify_messages, build_system_prompt,
-    build_user_message, groq_wait_seconds, load_rules, stream_groq_reading, stream_groq_simple, stream_reading,
+    GEMINI_DEFAULT_MODEL, GROQ_DEFAULT_MODEL, GROQ_SIMPLIFY_MODEL, MODEL, ReadingRefused, build_simplify_messages,
+    build_system_prompt, build_user_message, chart_as_text, groq_wait_seconds, load_rules, stream_gemini_reading,
+    stream_groq_reading, stream_groq_simple, stream_reading,
 )
+from google.genai import types as genai_types
+from jyotish.analysis import reading_data
 
 CHART = compute_chart(datetime(2000, 1, 1, 12, 0, tzinfo=timezone.utc), 28.6139, 77.2090).to_dict()
 
@@ -208,11 +211,64 @@ class SimplifyTests(unittest.TestCase):
     def test_simplify_prompt_keeps_meaning_language_and_safety(self):
         system = build_simplify_messages(self.DETAILED, "Hindi")[0]["content"]
         self.assertIn("Devanagari", system)
-        for rule in ("Do not add any new claim", "What you can do", "Never suggest buying a gemstone",
+        for rule in ("Do not add any new claim", "आप क्या कर सकते हैं", "Never suggest buying a gemstone",
                      "Never predict death", "guidance to reflect on"):
             self.assertIn(rule, system)
         with self.assertRaises(ValueError):
             build_simplify_messages(self.DETAILED, "French")
+
+    def test_simplify_keeps_planet_names_answers_first_and_hindi_headings(self):
+        system = build_simplify_messages(self.DETAILED, "Hindi")[0]["content"]
+        self.assertIn("keep the names of the main planets", system)
+        self.assertIn("start with that answer", system)
+        self.assertIn('heading "आप क्या कर सकते हैं"', system)
+        english = build_simplify_messages(self.DETAILED, "English")[0]["content"]
+        self.assertIn('heading "What you can do"', english)
+        self.assertNotIn("आप क्या", english)  # an English reading must not get the Hindi heading
+
+
+def gemini_chunk(text=None, finish_reason=None):
+    return SimpleNamespace(text=text, candidates=[SimpleNamespace(finish_reason=finish_reason)])
+
+
+class FakeGeminiClient:
+    def __init__(self, chunks):
+        self.request = None
+        self._chunks = chunks
+        self.models = SimpleNamespace(generate_content_stream=self._record)
+
+    def _record(self, **kwargs):
+        self.request = kwargs
+        return iter(self._chunks)
+
+
+class GeminiStreamTests(unittest.TestCase):
+    def test_streams_text_with_same_prompt(self):
+        client = FakeGeminiClient([gemini_chunk("Namaste "), gemini_chunk(None),
+                                   gemini_chunk("ji", genai_types.FinishReason.STOP)])
+        text = "".join(stream_gemini_reading(client, CHART, "career", "Hindi"))
+        self.assertEqual(text, "Namaste ji")
+        req = client.request
+        self.assertEqual(req["model"], GEMINI_DEFAULT_MODEL)
+        self.assertEqual(req["config"].system_instruction, build_system_prompt())
+        self.assertIn("<chart>", req["contents"])
+        self.assertIn("Devanagari", req["contents"])
+
+    def test_truncation_is_marked(self):
+        client = FakeGeminiClient([gemini_chunk("Partial", genai_types.FinishReason.MAX_TOKENS)])
+        self.assertIn("cut off", "".join(stream_gemini_reading(client, CHART, "career", "English")))
+
+
+class NodeDashaWordingTests(unittest.TestCase):
+    def test_rahu_period_strength_is_explained_as_borrowed(self):
+        # In 2000 this chart runs Rahu's mahadasha. Its strength comes from the lord of Rahu's sign,
+        # which must not read as Rahu's own strength (the table rates Rahu separately).
+        chart = compute_chart(datetime(2000, 1, 1, 12, 0, tzinfo=timezone.utc), 28.6139, 77.2090)
+        text = chart_as_text(reading_data(chart, at=datetime(2000, 6, 1, tzinfo=timezone.utc)))
+        line = next(l for l in text.splitlines() if l.startswith("Current mahadasha Rahu"))
+        self.assertIn("so this period gives results with", line)
+        self.assertIn("Rahu's own strength is in the table above", line)
+        self.assertNotIn(", strength ", line)
 
 
 if __name__ == "__main__":

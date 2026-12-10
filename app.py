@@ -19,6 +19,8 @@ from datetime import date, datetime, time, timedelta, timezone
 import anthropic
 import groq
 import streamlit as st
+from google import genai
+from google.genai import errors as genai_errors
 from geopy.exc import GeopyError
 
 from jyotish.chart import (
@@ -28,8 +30,8 @@ from jyotish.analysis import Analysis, analyse, reading_data
 from jyotish import places
 from jyotish.location import Place, local_to_utc, search_places, timezone_for
 from jyotish.reading import (
-    GROQ_DEFAULT_MODEL, LANGUAGES, PROVIDERS, TOPICS, ReadingRefused, groq_wait_seconds, stream_groq_reading,
-    stream_groq_simple, stream_reading,
+    GEMINI_DEFAULT_MODEL, GROQ_DEFAULT_MODEL, LANGUAGES, PROVIDERS, TOPICS, ReadingRefused, groq_wait_seconds,
+    stream_gemini_reading, stream_groq_reading, stream_groq_simple, stream_reading,
 )
 from jyotish.guide import (
     COLUMN_HELP, GLOSSARY, HOUSE_SHORT, HOW_TO_READ, big_three_html, color_planets, explain_house, lesson_cards,
@@ -253,6 +255,11 @@ def secret(name: str) -> str | None:
 def claude_client(api_key: str | None) -> anthropic.Anthropic:
     # Without a key the SDK falls back to its own lookup (e.g. an `ant auth login` profile).
     return anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
+
+
+@st.cache_resource
+def gemini_client(api_key: str) -> genai.Client:
+    return genai.Client(api_key=api_key)
 
 
 @st.cache_resource
@@ -964,7 +971,7 @@ def reading_step(inputs: dict, chart: Chart) -> None:
 def reading_section(chart: Chart, time_unknown: bool = False) -> None:
     st.caption("Written by AI from your chart, following the rules in rules/jyotish_rules.md.")
 
-    groq_key, claude_key = secret("GROQ_API_KEY"), secret("ANTHROPIC_API_KEY")
+    groq_key, claude_key, gemini_key = secret("GROQ_API_KEY"), secret("ANTHROPIC_API_KEY"), secret("GEMINI_API_KEY")
     providers = list(PROVIDERS)
     default = providers.index("claude") if claude_key and not groq_key else providers.index("groq")
     provider = st.radio("AI model", providers, index=default, format_func=PROVIDERS.get, horizontal=True)
@@ -973,6 +980,10 @@ def reading_section(chart: Chart, time_unknown: bool = False) -> None:
         help="Two steps: a large AI model studies your chart and writes a detailed reading, then a second "
              "model rewrites it in everyday words with practical suggestions. Takes a little longer.",
     )
+
+    if provider == "groq" and gemini_key:
+        st.caption("To write the reading, your chart is sent to Google Gemini and to Groq. On free plans, "
+                   "Google may use what is sent to improve its services.")
 
     left, right = st.columns([2, 1])
     topic = left.selectbox("Topic", list(TOPICS), format_func=TOPICS.get)
@@ -993,6 +1004,7 @@ def reading_section(chart: Chart, time_unknown: bool = False) -> None:
             panel = st.container(key="reading-text")
             panel.markdown(color_planets(saved["text"]))
             show_detailed(panel, saved.get("detailed", ""))
+            made_by_caption(saved.get("made_by"))
         return
     if provider == "groq" and not groq_key:
         st.error(MISSING_KEY_HELP["groq"])
@@ -1005,8 +1017,24 @@ def reading_section(chart: Chart, time_unknown: bool = False) -> None:
             "mainly on planets in signs and say this clearly."
         )
 
+    made_by = []  # which AI services wrote this reading, for the caption under it
+
     def start_stream():
         if provider == "groq":
+            if gemini_key:
+                # Step 1 by Gemini: in tests it invented far fewer chart facts than Groq's model.
+                try:
+                    stream = stream_gemini_reading(
+                        gemini_client(gemini_key), data, topic, language, question,
+                        model=secret("GEMINI_MODEL") or GEMINI_DEFAULT_MODEL,
+                    )
+                    first = next(stream, "")
+                    if first:
+                        made_by[:] = ["Google Gemini"]
+                        return _prepend(first, stream)
+                except genai_errors.APIError:
+                    pass  # busy, daily limit used up, or key problem: Groq does step 1 instead
+            made_by[:] = ["Groq"]
             return stream_groq_reading(
                 groq_client(groq_key), data, topic, language, question,
                 model=secret("GROQ_MODEL") or GROQ_DEFAULT_MODEL,
@@ -1018,7 +1046,8 @@ def reading_section(chart: Chart, time_unknown: bool = False) -> None:
             stream = start_with_retries(start_stream, "The AI is studying the chart...")
             panel = st.container(key="reading-text")
             text = show_stream(stream, panel.empty())
-            st.session_state.reading = {"key": key, "text": text}
+            st.session_state.reading = {"key": key, "text": text, "made_by": made_by}
+            made_by_caption(made_by)
             return
 
         # Step 1: the large model studies the chart. Step 2: a second model (its own limit) simplifies.
@@ -1034,13 +1063,16 @@ def reading_section(chart: Chart, time_unknown: bool = False) -> None:
                 "Step 2 of 2: putting it into simple words...",
             )
             text = show_stream(simple_stream, box)
+            if "Groq" not in made_by:
+                made_by.append("Groq")
         except groq.APIError:
             # The detailed reading is still good: show it rather than nothing.
             st.info("Could not make the simple version just now, so here is the detailed reading.")
             text, detailed = detailed, ""
             box.markdown(color_planets(text))
-        st.session_state.reading = {"key": key, "text": text, "detailed": detailed}
+        st.session_state.reading = {"key": key, "text": text, "detailed": detailed, "made_by": made_by}
         show_detailed(panel, detailed)
+        made_by_caption(made_by)
     except ReadingRefused as exc:
         st.warning(str(exc))
     except (anthropic.AuthenticationError, groq.AuthenticationError):
@@ -1052,6 +1084,8 @@ def reading_section(chart: Chart, time_unknown: bool = False) -> None:
                      "Try again later, or use Claude.")
         else:
             st.error("The AI service is still busy after waiting. Try again in a minute.")
+    except genai_errors.APIError:  # Gemini failed after it had started writing
+        st.error("The AI service stopped while writing. Try again in a minute.")
     except (anthropic.APIConnectionError, groq.APIConnectionError):
         st.error("Could not reach the AI service. Check the internet connection and try again.")
     except (anthropic.APIStatusError, groq.APIStatusError) as exc:
@@ -1085,6 +1119,11 @@ def start_with_retries(start, spinner_text: str):
             with st.spinner(f"The free AI service is busy with another reading. Waiting about {wait} "
                             "seconds, then trying again automatically..."):
                 clock.sleep(wait)
+
+
+def made_by_caption(made_by: list[str] | None) -> None:
+    if made_by:
+        st.caption("Written by AI: " + " and ".join(made_by) + ".")
 
 
 def show_detailed(panel, detailed: str) -> None:

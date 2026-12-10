@@ -124,6 +124,60 @@ class FlowTests(unittest.TestCase):
         self.assertIn("Simple: you do well with steady work.", text_of(self.at))
         self.assertTrue(any(e.label.startswith("Detailed reading") for e in self.at.expander))
 
+    def test_gemini_does_step_one_and_groq_step_two(self):
+        calls = []
+
+        def fake_gemini(client, data, topic, language, question="", model=""):
+            calls.append(("gemini", model))
+            yield "Gemini detailed: Mars (in the 10th house)."
+
+        def fake_groq_detailed(*args, **kwargs):
+            calls.append(("groq-detailed",))
+            yield "should not be used"
+
+        def fake_simple(client, detailed, language):
+            calls.append(("simple", detailed))
+            yield "Simple from Gemini's study."
+
+        self.at.secrets["GEMINI_API_KEY"] = "test-not-a-real-key"
+        with mock.patch("jyotish.reading.stream_gemini_reading", fake_gemini), \
+                mock.patch("jyotish.reading.stream_groq_reading", fake_groq_detailed), \
+                mock.patch("jyotish.reading.stream_groq_simple", fake_simple):
+            self.go_to_reading()
+            self.assertTrue(any("sent to Google Gemini and to Groq" in str(c.value) for c in self.at.caption))
+            self.click("generate-reading")
+        self.assertEqual(calls, [("gemini", "gemini-3.5-flash-lite"),
+                                 ("simple", "Gemini detailed: Mars (in the 10th house).")])
+        self.assertIn("Simple from Gemini's study.", text_of(self.at))
+        self.assertIn("Written by AI: Google Gemini and Groq.", text_of(self.at))
+
+    def test_busy_gemini_falls_back_to_groq_for_step_one(self):
+        from google.genai import errors
+        calls = []
+
+        def busy_gemini(*args, **kwargs):
+            calls.append("gemini")
+            raise errors.ServerError(503, {"error": {"code": 503, "message": "high demand", "status": "UNAVAILABLE"}})
+            yield  # pragma: no cover
+
+        def fake_groq_detailed(*args, **kwargs):
+            calls.append("groq-detailed")
+            yield "Groq detailed."
+
+        def fake_simple(client, detailed, language):
+            calls.append("simple")
+            yield "Simple from Groq."
+
+        self.at.secrets["GEMINI_API_KEY"] = "test-not-a-real-key"
+        with mock.patch("jyotish.reading.stream_gemini_reading", busy_gemini), \
+                mock.patch("jyotish.reading.stream_groq_reading", fake_groq_detailed), \
+                mock.patch("jyotish.reading.stream_groq_simple", fake_simple):
+            self.go_to_reading()
+            self.click("generate-reading")
+        self.assertEqual(calls, ["gemini", "groq-detailed", "simple"])
+        self.assertIn("Simple from Groq.", text_of(self.at))
+        self.assertIn("Written by AI: Groq.", text_of(self.at))
+
     def test_simple_step_failure_falls_back_to_detailed(self):
         def fake_detailed(*args, **kwargs):
             yield "Detailed reading text."

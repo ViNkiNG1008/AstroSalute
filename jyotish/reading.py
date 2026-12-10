@@ -4,10 +4,11 @@ Two providers share the same prompt:
 - Claude (paid, best quality)
 - Groq (free tier, open models) for low-cost testing
 
-With Groq the reading can be made in two steps on the same key: a large model
-studies the chart and writes a detailed reading, then a smaller model rewrites
-it in plain words. Groq counts limits per model, so the second step does not
-eat into the first one's budget.
+The free reading is made in two steps by two services:
+1. Google Gemini (Flash-Lite) studies the chart and writes the detailed reading.
+   In tests on 5 charts it invented far fewer facts than Groq's model.
+   If Gemini is busy, out of its daily limit or has no key, Groq does step 1.
+2. Groq (gpt-oss-20b) rewrites the detailed reading in plain words.
 
 The model only interprets. Every position, aspect and dasha date comes from
 `Chart.to_dict()`; the prompt forbids the model from calculating anything.
@@ -21,6 +22,8 @@ from pathlib import Path
 
 import anthropic
 import groq
+from google import genai
+from google.genai import types as genai_types
 
 MODEL = "claude-opus-5-5"
 # Effort controls how much the model thinks before writing. "medium" is this
@@ -30,12 +33,16 @@ EFFORT = "medium"
 # Groq: override with GROQ_MODEL in secrets, e.g. "llama-3.3-70b-versatile".
 GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b"
 GROQ_MAX_TOKENS = 8000  # reading + the model's hidden reasoning
+# Step 1 of the free reading: Google Gemini. Override with GEMINI_MODEL in secrets.
+GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite"
+GEMINI_MAX_TOKENS = 8000
+
 # Step 2 of the two-step reading: a smaller, faster model with its own limit.
 GROQ_SIMPLIFY_MODEL = "openai/gpt-oss-20b"
 GROQ_SIMPLIFY_MAX_TOKENS = 6000
 
 PROVIDERS = {
-    "groq": "Groq (free tier, open model)",
+    "groq": "Free AI (Google Gemini + Groq)",
     "claude": "Claude Opus 5.5 (paid, best quality)",
 }
 
@@ -237,9 +244,14 @@ def chart_as_text(data: dict) -> str:
         if d:
             for role in ("mahadasha", "antardasha"):
                 x = d[role]
-                acts = f", acts like {x['acts_like']}" if x.get("acts_like") else ""
+                if x.get("acts_like"):  # Rahu/Ketu borrow the strength of the lord of their sign
+                    lord = x["acts_like"].split(",")[0]
+                    strength = (f", acts like {x['acts_like']}, so this period gives results with {lord}'s "
+                                f"strength ({x['strength']}; {x['lord']}'s own strength is in the table above)")
+                else:
+                    strength = f", strength {x['strength']}"
                 lines.append(f"Current {role} {x['lord']} ({x['from']} to {x['to']}): in house {x['placed_in_house']}, "
-                             f"rules houses {_join(x['rules_houses'], '-')}{acts}, strength {x['strength']}; "
+                             f"rules houses {_join(x['rules_houses'], '-')}{strength}; "
                              f"brings up: {'; '.join(x['brings_up'])}")
             nxt = d["next_antardasha"]
             lines.append(f"Between the two dasha lords: {d['between_them']}."
@@ -358,6 +370,35 @@ def stream_groq_reading(
     ], GROQ_MAX_TOKENS)
 
 
+def stream_gemini_reading(
+    client: genai.Client,
+    chart_data: dict,
+    topic: str,
+    language: str,
+    question: str = "",
+    model: str = GEMINI_DEFAULT_MODEL,
+) -> Iterator[str]:
+    """Step 1 through Google Gemini, with the same prompt as the other providers.
+
+    Raises google.genai.errors.APIError (ServerError when busy, ClientError 429 at the daily limit).
+    """
+    stream = client.models.generate_content_stream(
+        model=model,
+        contents=build_user_message(chart_data, topic, language, question),
+        config=genai_types.GenerateContentConfig(
+            system_instruction=build_system_prompt(), max_output_tokens=GEMINI_MAX_TOKENS,
+        ),
+    )
+    finish_reason = None
+    for chunk in stream:
+        if chunk.text:
+            yield chunk.text
+        if chunk.candidates and chunk.candidates[0].finish_reason:
+            finish_reason = chunk.candidates[0].finish_reason
+    if finish_reason == genai_types.FinishReason.MAX_TOKENS:
+        yield CUT_OFF_NOTE
+
+
 SIMPLIFY_PROMPT = """You rewrite Vedic astrology readings for AstroSalute so that someone who knows \
 nothing about astrology understands them easily. You get a detailed reading \
 written by an astrologer for one person; rewrite it for that person.
@@ -368,9 +409,13 @@ prediction, and do not drop a caution or a date range that the reading gives.
 - Short sentences and everyday words, warm and friendly, addressed to "you". \
 Write as if explaining to a friend over tea.
 - Leave out the references in round brackets, such as "(10th lord Saturn in \
-the 11th house)". Keep at most a few astrology words where they help, and \
-explain each in a few plain words the first time (for example "Lagna, your \
-rising sign").
+the 11th house)". But keep the names of the main planets behind each point \
+(for example "Mars, the planet of courage, ..."), so the reading stays tied to \
+the chart and does not become general advice. Keep at most a few other \
+astrology words, and explain each in a few plain words the first time (for \
+example "Lagna, your rising sign").
+- If the reading answers a question the person asked, start with that answer \
+in one or two clear sentences.
 - Keep it short: 250 to 400 words in all. Merge related parts into at most \
 5 short headings, each with 2 or 3 short sentences or bullet points. Keep the \
 most useful points and skip repeated or minor details.
@@ -379,11 +424,12 @@ never as 2020-01-24.
 - Do not rate planets as strong, medium or weak, and do not use words like \
 "exalted" or "debilitated"; say what it means instead, for example "this \
 side of life comes to you easily" or "this needs more patience".
-- After the headings, add a heading "What you can do" with 3 to 5 simple, \
+- Write every heading in the same language as the rest of the reading.
+- After the headings, add the heading "{action_heading}" with 3 to 5 simple, \
 free, practical suggestions that follow from the reading (habits, ways of \
 working, a mantra, meditation, service, charity). Never suggest buying a \
 gemstone, a puja or anything paid.
-- The very last line, after "What you can do", says the reading is guidance \
+- The very last line, after "{action_heading}", says the reading is guidance \
 to reflect on, not a prediction to rely on.
 - Never predict death, lifespan, accidents, serious illness, infertility, \
 divorce or separation, and do not use fear, even if the original does.
@@ -392,11 +438,16 @@ divorce or separation, and do not use fear, even if the original does.
 """
 
 
+# The suggestions heading, in the reading's own language.
+ACTION_HEADINGS = {"English": "What you can do", "Hindi": "आप क्या कर सकते हैं"}
+
+
 def build_simplify_messages(detailed: str, language: str) -> list[dict]:
     if language not in LANGUAGES:
         raise ValueError(f"Unknown language: {language}")
+    system = SIMPLIFY_PROMPT.format(language=LANGUAGES[language], action_heading=ACTION_HEADINGS[language])
     return [
-        {"role": "system", "content": SIMPLIFY_PROMPT.format(language=LANGUAGES[language])},
+        {"role": "system", "content": system},
         {"role": "user", "content": f"<detailed_reading>\n{detailed.strip()}\n</detailed_reading>"},
     ]
 

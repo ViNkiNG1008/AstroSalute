@@ -5,3 +5,4 @@ timezonefinder>=9.0
 tzdata>=2026.6
 anthropic>=2.17
 groq>=1.7
+google-genai>=3.9
