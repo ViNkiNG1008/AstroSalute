@@ -22,7 +22,12 @@ class FlowTests(unittest.TestCase):
         self.click("welcome-start")
         self.assertIn("Step 1 · Birth details", text_of(self.at))
 
+    def use_classic_form(self):
+        if any(b.key == "setup-classic" for b in self.at.button):
+            self.click("setup-classic")
+
     def fill_details(self, name="Asha"):
+        self.use_classic_form()
         at = self.at
         at.text_input(key="f_name").set_value(name)
         at.date_input(key="f_date").set_value(date(2003, 8, 16))
@@ -35,7 +40,52 @@ class FlowTests(unittest.TestCase):
         self.at.button(key=key).click().run()
         self.assertFalse(self.at.exception, self.at.exception)
 
+    def test_guided_setup_cards(self):
+        at = self.at
+        self.assertIn("Namaste! I'm <b>Jyoti</b>", text_of(at))
+        at.text_input(key="f_name").set_value("Ravi <b>")  # user text must be escaped in the bubble
+        self.click("setup-next-0")
+        self.assertIn("Lovely to meet you, Ravi &lt;b&gt;!", text_of(at))
+        at.date_input(key="f_date").set_value(date(2003, 8, 16))
+        self.click("setup-next-1")
+        self.assertIn("What time were you born?", text_of(at))
+        self.click("setup-time-unknown")
+        self.assertIn("Where were you born?", text_of(at))
+        self.assertEqual(at.session_state["f_time"], time(12, 0))
+        self.assertTrue(at.button(key="setup-next-3").disabled)  # no place yet
+        at.toggle(key="f_manual").set_value(True).run()
+        at.number_input(key="f_lat").set_value(25.7584)
+        at.number_input(key="f_lon").set_value(84.1487).run()
+        self.click("setup-next-3")
+        self.assertIn("Here's your sky, Ravi &lt;b&gt;!", text_of(at))
+        self.assertIn("Unknown (using 12:00 noon)", text_of(at))
+
+        # Edit the time from the review card, then come back to it.
+        self.click("setup-edit-2")
+        at.time_input(key="f_time").set_value(time(6, 15))
+        self.click("setup-next-2")
+        self.click("setup-next-3")
+        self.assertIn("**Time** · 06:15", text_of(at))
+
+        self.click("setup-reveal")
+        self.assertIn("Would you like to see your birth charts?", text_of(at))
+        self.click("edit-choice")  # back to step 1 opens the review card, not question 1
+        self.assertIn("Here's your sky", text_of(at))
+
+    def test_unknown_time_is_flagged_on_the_charts_page(self):
+        at = self.at
+        self.click("setup-next-0")
+        self.click("setup-next-1")
+        self.click("setup-time-unknown")
+        at.toggle(key="f_manual").set_value(True).run()
+        self.click("setup-next-3")
+        self.click("setup-reveal")
+        self.click("choice-yes")
+        self.assertTrue(any("Birth time unknown" in str(i.value) for i in at.info))
+        self.assertIn("(time unknown)", text_of(at))
+
     def test_next_disabled_until_place_given(self):
+        self.use_classic_form()
         self.assertTrue(self.at.button(key="next-details").disabled)
         self.fill_details()
         self.assertFalse(self.at.button(key="next-details").disabled)

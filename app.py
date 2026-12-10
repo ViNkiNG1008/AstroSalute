@@ -9,6 +9,7 @@ Run locally:  streamlit run app.py
 from __future__ import annotations
 
 import hmac
+import html
 import json
 import os
 from pathlib import Path
@@ -139,6 +140,30 @@ PAGE_CSS = """
                        padding: 20px 24px; margin-top: 8px; }
 @media (max-width: 640px) { .st-key-reading-text { padding: 14px 14px; } }
 
+/* Guided setup: one question per card, popping in, with the lotus guide in a speech bubble. */
+@keyframes setup-pop { from { opacity: 0; transform: translateY(22px) scale(0.93); } to { opacity: 1; transform: none; } }
+@keyframes star-twinkle { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.55; transform: scale(0.85); } }
+[class*="st-key-setup-card-"] { max-width: 540px; margin: 4px auto 0; padding: 22px 22px 18px; border-radius: 18px;
+                                background: rgba(62, 20, 66, 0.8); border: 1px solid #5A2A5E;
+                                animation: setup-pop 0.5s cubic-bezier(.2,.9,.3,1.25) both; }
+.st-key-setup-classic { max-width: 540px; margin: 6px auto 0; display: flex; justify-content: center; }
+.as-guide { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 6px; }
+.as-guide svg { width: 46px; height: 46px; flex: none; }
+.as-guide .bubble { background: #F5EEDF; color: #3A1240; border-radius: 4px 16px 16px 16px; padding: 11px 15px;
+                    line-height: 1.55; animation: lsn-pop 0.45s 0.12s cubic-bezier(.2,.8,.2,1.2) both; }
+.as-guide .bubble b { color: #3A1240; font-weight: 700; }
+.as-stars { display: flex; justify-content: center; gap: 12px; font-size: 1.35rem; margin-bottom: 14px; }
+.as-stars .on { color: #E8A33D; }
+.as-stars .off { color: #7A5A82; }
+.as-stars.done .on { animation: star-twinkle 1.6s ease-in-out infinite; display: inline-block; }
+.as-stars.done .on:nth-child(2) { animation-delay: 0.2s; }
+.as-stars.done .on:nth-child(3) { animation-delay: 0.4s; }
+.as-stars.done .on:nth-child(4) { animation-delay: 0.6s; }
+.st-key-setup-reveal button { font-size: 1.1rem; padding: 0.55rem 2rem; }
+@media (prefers-reduced-motion: reduce) {
+  [class*="st-key-setup-card-"], .as-guide .bubble, .as-stars.done .on { animation: none !important; }
+}
+
 /* "Big Three" cards on the charts page */
 .as-big3 { display: flex; gap: 12px; flex-wrap: wrap; margin: 6px 0 18px; }
 .as-big3 > div { flex: 1 1 180px; padding: 14px 16px; border-radius: 14px; background: rgba(62, 20, 66, 0.72);
@@ -245,10 +270,14 @@ def go(step: str) -> None:
         st.session_state.seen_learn = True
         if current != "learn":
             st.session_state.lesson = 0  # the lesson starts from its first card
+    if step == "details" and current != "details":
+        # Coming back to edit: open the review card; a fresh start opens the first question.
+        st.session_state.setup_card = QUESTIONS if st.session_state.get("inputs") else 0
 
 
 def start_over() -> None:
-    for key in [*FORM_DEFAULTS, "f_place_choice", "inputs", "reading", "seen_charts", "seen_learn", "lesson"]:
+    for key in [*FORM_DEFAULTS, "f_place_choice", "inputs", "reading", "seen_charts", "seen_learn", "lesson",
+                "setup_card", "time_unknown"]:
         st.session_state.pop(key, None)
     go("details")
 
@@ -288,6 +317,7 @@ def inputs_from_form() -> dict | None:
         "longitude": longitude,
         "place_label": place_label,
         "offset_hours": s.f_offset if s.f_override else None,
+        "time_unknown": bool(s.get("time_unknown")),
     }
 
 
@@ -340,7 +370,8 @@ def scroll_to_top() -> None:
 def details_summary(inputs: dict, step: str) -> None:
     with st.container(border=True, horizontal=True, vertical_alignment="center", gap="medium"):
         st.markdown(
-            f"**{inputs['name'] or 'Unnamed'}** · {inputs['local']:%d %b %Y, %H:%M} · {inputs['place_label']}",
+            f"**{inputs['name'] or 'Unnamed'}** · {inputs['local']:%d %b %Y, %H:%M}"
+            f"{' (time unknown)' if inputs.get('time_unknown') else ''} · {inputs['place_label']}",
             width="stretch",
         )
         st.button("Edit", key=f"edit-{step}", on_click=go, args=("details",))
@@ -383,8 +414,48 @@ def submit_details(collected: dict) -> None:
     go("choice")
 
 
+def place_fields() -> bool:
+    """Birth place search (or coordinates). Returns True once a place is chosen."""
+    if st.toggle("Enter coordinates manually", key="f_manual"):
+        st.number_input("Latitude (north +)", -90.0, 90.0, key="f_lat", format="%.4f")
+        st.number_input("Longitude (east +)", -180.0, 180.0, key="f_lon", format="%.4f")
+        return True
+    query = st.text_input(
+        "Birth place", key="f_place_query", placeholder="e.g. Varanasi, Uttar Pradesh",
+        on_change=lambda: st.session_state.pop("f_place_choice", None),
+    ).strip()
+    if not query:
+        return False
+    try:
+        matches = cached_place_search(query)
+    except GeopyError as exc:
+        st.error(f"Place lookup failed ({exc}). Try again or enter coordinates manually.")
+        return False
+    if not matches:
+        st.warning("No place found. Add the district or state, or enter coordinates manually.")
+        return False
+    if st.session_state.get("f_place_choice", 0) >= len(matches):
+        st.session_state.f_place_choice = 0
+    st.selectbox("Matching places", range(len(matches)), key="f_place_choice", format_func=lambda i: matches[i].name)
+    return True
+
+
+def timezone_fields() -> None:
+    with st.expander("Timezone override (for old or unusual birth records)"):
+        st.checkbox("Use a fixed UTC offset instead of the automatic timezone", key="f_override")
+        st.number_input("UTC offset in hours", -12.0, 14.0, key="f_offset", step=0.25)
+
+
 def details_step() -> None:
     st.subheader("Step 1 · Birth details")
+    if st.session_state.get("classic_form"):
+        classic_details()
+    else:
+        guided_setup()
+
+
+def classic_details() -> None:
+    """Everything on one page, for people who prefer a plain form."""
     left, right = st.columns(2)
     with left:
         st.text_input("Name", key="f_name", help="Only a label. It is not used in the calculation.")
@@ -393,47 +464,131 @@ def details_step() -> None:
         )
         st.time_input("Birth time (local, 24-hour)", key="f_time", step=60)
     with right:
-        manual = st.toggle("Enter coordinates manually", key="f_manual")
-        latitude = longitude = None
-        place_label = ""
-        if manual:
-            latitude = st.number_input("Latitude (north +)", -90.0, 90.0, key="f_lat", format="%.4f")
-            longitude = st.number_input("Longitude (east +)", -180.0, 180.0, key="f_lon", format="%.4f")
-            place_label = f"{latitude:.4f}, {longitude:.4f}"
-        else:
-            query = st.text_input(
-                "Birth place", key="f_place_query", placeholder="e.g. Varanasi, Uttar Pradesh",
-                on_change=lambda: st.session_state.pop("f_place_choice", None),
-            ).strip()
-            if query:
-                try:
-                    matches = cached_place_search(query)
-                except GeopyError as exc:
-                    matches = []
-                    st.error(f"Place lookup failed ({exc}). Try again or enter coordinates manually.")
-                if matches:
-                    if st.session_state.get("f_place_choice", 0) >= len(matches):
-                        st.session_state.f_place_choice = 0
-                    choice = st.selectbox(
-                        "Matching places", range(len(matches)), key="f_place_choice",
-                        format_func=lambda i: matches[i].name,
-                    )
-                    place = matches[choice]
-                    latitude, longitude, place_label = place.latitude, place.longitude, place.name
-                else:
-                    st.warning("No place found. Add the district or state, or enter coordinates manually.")
+        found = place_fields()
+        timezone_fields()
 
-        with st.expander("Timezone override (for old or unusual birth records)"):
-            override = st.checkbox("Use a fixed UTC offset instead of the automatic timezone", key="f_override")
-            offset_hours = st.number_input("UTC offset in hours", -12.0, 14.0, key="f_offset", step=0.25)
-
-    collected = inputs_from_form() if latitude is not None else None
+    collected = inputs_from_form() if found else None
     st.button(
         "Next →", type="primary", key="next-details", disabled=collected is None,
         on_click=submit_details, args=(collected,),
     )
     if collected is None:
         st.caption("Enter a birth place (or coordinates) to continue.")
+    st.button("✦ Try the guided setup instead", key="classic-to-guided", type="tertiary",
+              on_click=lambda: st.session_state.update(classic_form=False))
+
+
+# ---------------------------------------------------------------- step 1: guided setup ("Jyoti" asks one thing at a time)
+
+GUIDE_NAME = "Jyoti"  # "light", the root of jyotish
+TIME_UNKNOWN_NOTE = ("12:00 noon. The Lagna, the houses and anything based on them may be wrong, and the "
+                     "Moon's nakshatra and dasha dates can shift. Planets' signs are usually right.")
+QUESTIONS = 4         # name, date, time, place; card 4 is the review
+
+
+def set_card(card: int) -> None:
+    st.session_state.setup_card = card
+    st.session_state.scroll_top = True  # so the new card's question is in view, not scrolled past
+
+
+def time_known() -> None:
+    st.session_state.time_unknown = False
+    set_card(3)
+
+
+def time_not_known() -> None:
+    st.session_state.f_time = time(12, 0)
+    st.session_state.time_unknown = True
+    set_card(3)
+
+
+def reveal_chart() -> None:
+    collected = inputs_from_form()
+    if collected:
+        submit_details(collected)
+
+
+def guide_says(text_html: str) -> None:
+    """The lotus guide with a speech bubble. Callers escape any user text they put in."""
+    st.markdown(f'<div class="as-guide">{LOGO_SVG}<div class="bubble">{text_html}</div></div>',
+                unsafe_allow_html=True)
+
+
+def progress_stars(done: int) -> None:
+    stars = "".join(f'<span class="{"on" if i < done else "off"}">{"★" if i < done else "☆"}</span>'
+                    for i in range(QUESTIONS))
+    finished = " done" if done >= QUESTIONS else ""
+    st.markdown(f'<div class="as-stars{finished}" aria-label="{done} of {QUESTIONS} answered">{stars}</div>',
+                unsafe_allow_html=True)
+
+
+def guided_setup() -> None:
+    s = st.session_state
+    card = max(0, min(s.get("setup_card", 0), QUESTIONS))
+    name = html.escape(s.f_name.strip())
+    hello = f", {name}" if name else ""
+
+    # A new key per card makes Streamlit rebuild it, which replays the pop-in.
+    with st.container(key=f"setup-card-{card}"):
+        progress_stars(card)
+        if card == 0:
+            guide_says(f"Namaste! I'm <b>{GUIDE_NAME}</b>, your guide. To draw your birth chart I need four "
+                       "small things. First, <b>what should I call you?</b>")
+            with st.form("setup-form-0", border=False):
+                st.text_input("Your name", key="f_name", placeholder="Your name or a nickname",
+                              label_visibility="collapsed")
+                st.caption("Only used to greet you. It isn't needed for the chart, so you can leave it empty.")
+                st.form_submit_button("Continue →", type="primary", key="setup-next-0", on_click=set_card, args=(1,))
+        elif card == 1:
+            guide_says(f"Lovely to meet you{hello}! <b>When were you born?</b>")
+            with st.form("setup-form-1", border=False):
+                st.date_input("Birth date", key="f_date", min_value=date(1900, 1, 1), max_value=date.today(),
+                              format="DD/MM/YYYY", label_visibility="collapsed")
+                st.caption("Day / month / year.")
+                with st.container(horizontal=True, horizontal_alignment="distribute"):
+                    st.form_submit_button("← Back", key="setup-back-1", on_click=set_card, args=(0,))
+                    st.form_submit_button("Continue →", type="primary", key="setup-next-1", on_click=set_card,
+                                          args=(2,))
+        elif card == 2:
+            guide_says("<b>What time were you born?</b> Your rising sign changes about every two hours, so "
+                       "the closer, the better.")
+            with st.form("setup-form-2", border=False):
+                st.time_input("Birth time", key="f_time", step=60, label_visibility="collapsed")
+                st.caption("24-hour clock: 6:15 in the morning is 06:15, 6:15 in the evening is 18:15. "
+                           "A birth certificate or hospital record usually has it.")
+                with st.container(horizontal=True, horizontal_alignment="distribute"):
+                    st.form_submit_button("← Back", key="setup-back-2", on_click=set_card, args=(1,))
+                    st.form_submit_button("I don't know", key="setup-time-unknown", type="tertiary",
+                                          on_click=time_not_known)
+                    st.form_submit_button("Continue →", type="primary", key="setup-next-2", on_click=time_known)
+        elif card == 3:
+            guide_says("Last one! <b>Where were you born?</b> Type your town or city and press Enter, then pick "
+                       "it from the list.")
+            found = place_fields()
+            with st.container(horizontal=True, horizontal_alignment="distribute"):
+                st.button("← Back", key="setup-back-3", on_click=set_card, args=(2,))
+                st.button("Continue →", type="primary", key="setup-next-3", disabled=not found,
+                          on_click=set_card, args=(4,))
+        else:
+            collected = inputs_from_form()
+            guide_says(f"Here's your sky{hello}! Check your details, then reveal your chart. ✦")
+            when = s.f_time.strftime("%H:%M")
+            rows = [
+                ("Name", s.f_name.strip() or "—", 0),
+                ("Born", s.f_date.strftime("%d %b %Y"), 1),
+                ("Time", "Unknown (using 12:00 noon)" if s.get("time_unknown") else when, 2),
+                ("Place", collected["place_label"] if collected else "Not chosen yet", 3),
+            ]
+            for label, value, target in rows:
+                with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+                    st.markdown(f"**{label}** · {value}")
+                    st.button("Edit", key=f"setup-edit-{target}", type="tertiary", on_click=set_card, args=(target,))
+            timezone_fields()
+            with st.container(horizontal=True, horizontal_alignment="center"):
+                st.button("Reveal my chart ✦", type="primary", key="setup-reveal", disabled=collected is None,
+                          on_click=reveal_chart)
+    st.button("Prefer one page? Use the classic form", key="setup-classic", type="tertiary",
+              on_click=lambda: st.session_state.update(classic_form=True))
 
 
 # ---------------------------------------------------------------- chart calculation
@@ -477,6 +632,8 @@ def charts_step(inputs: dict, chart: Chart, meta: dict) -> None:
         f"{chart.birth_utc:%d %b %Y, %H:%M} UTC"
     )
     analysis = analyse(chart)
+    if inputs.get("time_unknown"):
+        st.info(f"**Birth time unknown:** I used {TIME_UNKNOWN_NOTE}")
     for caution in analysis.cautions:
         st.warning(f"**Check the birth time.** {caution}")
     show_chart_details(chart, analysis)
@@ -743,7 +900,7 @@ def learn_step(chart: Chart) -> None:
 def reading_step(inputs: dict, chart: Chart) -> None:
     st.subheader("Step 4 · AI reading")
     details_summary(inputs, "reading")
-    reading_section(chart)
+    reading_section(chart, time_unknown=inputs.get("time_unknown", False))
 
     st.divider()
     if st.session_state.get("seen_learn"):
@@ -757,7 +914,7 @@ def reading_step(inputs: dict, chart: Chart) -> None:
         st.button("Start over", key="reading-restart", on_click=start_over)
 
 
-def reading_section(chart: Chart) -> None:
+def reading_section(chart: Chart, time_unknown: bool = False) -> None:
     st.caption("Written by AI from your chart, following the rules in rules/jyotish_rules.md.")
 
     groq_key, claude_key = secret("GROQ_API_KEY"), secret("ANTHROPIC_API_KEY")
@@ -788,6 +945,11 @@ def reading_section(chart: Chart) -> None:
         return
 
     data = reading_data(chart)  # full chart + yogas, doshas, strength, Sade Sati, dasha findings
+    if time_unknown:
+        data["findings"]["cautions"].append(
+            f"The person does not know their birth time, so the app used {TIME_UNKNOWN_NOTE} Base the reading "
+            "mainly on planets in signs and say this clearly."
+        )
 
     def start_stream():
         if provider == "groq":
