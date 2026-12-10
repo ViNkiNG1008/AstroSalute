@@ -47,6 +47,7 @@ MISSING_KEY_HELP = {
             "`.streamlit/secrets.toml` (or the app's Secrets on Streamlit Cloud), then restart the app.",
 }
 
+GUIDE_NAME = "Jyoti"  # "light", the root of jyotish
 STEPS = ["welcome", "details", "choice", "charts", "learn", "reading"]
 PROGRESS = [("Details", {"details"}), ("Charts", {"choice", "charts"}), ("How to read", {"learn"}),
             ("AI reading", {"reading"})]
@@ -169,6 +170,21 @@ PAGE_CSS = """
                                 background: rgba(62, 20, 66, 0.8); border: 1px solid #5A2A5E;
                                 animation: setup-pop 0.5s cubic-bezier(.2,.9,.3,1.25) both; }
 .st-key-setup-classic { max-width: 540px; margin: 6px auto 0; display: flex; justify-content: center; }
+/* First-visit tour: a game-style window. */
+[data-testid="stDialog"]:has([class*="st-key-tour-card-"]) { background: rgba(14, 3, 17, 0.72) !important; }
+[data-testid="stDialog"] > div:has([class*="st-key-tour-card-"]) {
+  background: radial-gradient(120% 90% at 50% 0%, #4A1A50 0%, #2A0B2E 70%) !important;
+  border: 1px solid rgba(232, 163, 61, 0.55) !important; border-radius: 22px !important;
+  box-shadow: 0 0 0 4px rgba(232, 163, 61, 0.08), 0 18px 60px rgba(0, 0, 0, 0.55), 0 0 40px rgba(232, 163, 61, 0.18) !important;
+}
+[class*="st-key-tour-card-"] { animation: setup-pop 0.45s cubic-bezier(.2,.9,.3,1.25) both; }
+.as-tour-icon { text-align: center; font-size: 2.6rem; line-height: 1; margin: 2px 0 6px; }
+.as-tour-title { text-align: center; font-family: Marcellus, serif; font-size: 1.45rem; color: #E8A33D; margin-bottom: 12px; }
+.as-tour-dots { display: flex; justify-content: center; gap: 8px; margin: 10px 0 2px; }
+.as-tour-dots span { width: 9px; height: 9px; border-radius: 50%; background: #6A3A70; transition: all .3s; }
+.as-tour-dots span.on { width: 24px; border-radius: 6px; background: #E8A33D; }
+.st-key-tour-buttons { justify-content: flex-end; align-items: center; gap: 8px; }
+.st-key-tour-skip { margin-right: auto; }
 .as-guide { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 6px; }
 .as-guide svg { width: 46px; height: 46px; flex: none; }
 .as-guide .bubble { background: #F5EEDF; color: #3A1240; border-radius: 4px 16px 16px 16px; padding: 11px 15px;
@@ -183,7 +199,7 @@ PAGE_CSS = """
 .as-stars.done .on:nth-child(4) { animation-delay: 0.6s; }
 .st-key-setup-reveal button { font-size: 1.1rem; padding: 0.55rem 2rem; }
 @media (prefers-reduced-motion: reduce) {
-  [class*="st-key-setup-card-"], .as-guide .bubble, .as-stars.done .on { animation: none !important; }
+  [class*="st-key-setup-card-"], [class*="st-key-tour-card-"], .as-guide .bubble, .as-stars.done .on { animation: none !important; }
 }
 
 /* "Big Three" cards on the charts page */
@@ -423,6 +439,68 @@ WELCOME_CARDS = [
 ]
 
 
+# The first-visit tour: Jyoti explains how to use the app. It only explains; nothing is typed in it.
+TOUR_STEPS = [
+    ("🪷", "Welcome!",
+     f"Namaste! I'm <b>{GUIDE_NAME}</b>, your guide. Let me show you how AstroSalute works. "
+     "It takes about 30 seconds."),
+    ("📝", "1 · Your birth details",
+     "First you tell me your <b>name, birth date, time and place</b>, one question at a time. "
+     "Not sure of your birth time? Just tap <b>I don't know</b>."),
+    ("📜", "2 · Your birth charts",
+     "Then you see your <b>charts</b> (the main D1 chart, D9, D10 and more), your <b>yogas and doshas</b> "
+     "and your <b>dasha periods</b>. New word? Open <b>What do these words mean?</b>"),
+    ("🔭", "3 · Learn to read it",
+     "A short animated lesson, made from <b>your own chart</b>, shows what the houses, signs and planets mean. "
+     "You can skip it if you like."),
+    ("✨", "4 · Your AI reading",
+     "Pick a <b>topic</b> (personality, career, marriage, your current period or your own question) and "
+     "<b>English or Hindi</b>. The AI writes a personal reading in simple words."),
+    ("🧭", "Find your way",
+     "The <b>circles at the top</b> show where you are; tap one to go back. Settings such as the ayanamsa "
+     "are in the <b>side menu</b> (the <b>»</b> at the top left). Ready?"),
+]
+
+
+def open_tour() -> None:
+    st.session_state.update(tour_open=True, tour_step=0)
+
+
+def close_tour() -> None:
+    st.session_state.tour_open = False
+
+
+def tour_move(delta: int) -> None:
+    st.session_state.tour_step = min(max(st.session_state.get("tour_step", 0) + delta, 0), len(TOUR_STEPS) - 1)
+
+
+@st.dialog("A quick tour", width="medium", on_dismiss=close_tour)
+def tour() -> None:
+    i = st.session_state.get("tour_step", 0)
+    icon, title, text = TOUR_STEPS[i]
+    with st.container(key=f"tour-card-{i}"):  # a new key each step replays the pop-in animation
+        st.markdown(f'<div class="as-tour-icon">{icon}</div><div class="as-tour-title">{title}</div>',
+                    unsafe_allow_html=True)
+        guide_says(text)
+        dots = "".join(f'<span class="{"on" if n == i else ""}"></span>' for n in range(len(TOUR_STEPS)))
+        st.markdown(f'<div class="as-tour-dots" aria-label="Step {i + 1} of {len(TOUR_STEPS)}">{dots}</div>',
+                    unsafe_allow_html=True)
+    last = i == len(TOUR_STEPS) - 1
+    with st.container(horizontal=True, key="tour-buttons"):
+        if not last and st.button("Skip tour", key="tour-skip", type="tertiary"):
+            close_tour()
+            st.rerun()
+        if i > 0:
+            st.button("← Back", key="tour-back", on_click=tour_move, args=(-1,))
+        if last:
+            if st.button("Let's begin ✦", key="tour-begin", type="primary"):
+                close_tour()
+                go("details")
+                st.rerun()
+        else:
+            st.button("Next →", key="tour-next", type="primary", on_click=tour_move, args=(1,))
+
+
 def welcome_step() -> None:
     cards = "".join(
         f'<div class="as-card"><div class="icon">{icon}</div><h4>{title}</h4><p>{text}</p></div>'
@@ -439,6 +517,13 @@ def welcome_step() -> None:
     )
     with st.container(horizontal=True, horizontal_alignment="center"):
         st.button("Start →", type="primary", key="welcome-start", on_click=go, args=("details",))
+    with st.container(horizontal=True, horizontal_alignment="center"):
+        st.button("New here? Take the tour", key="welcome-tour", type="tertiary", icon=":material/explore:",
+                  on_click=open_tour)
+
+    # The tour opens by itself on the first visit (once per browser session; nothing is stored).
+    if st.session_state.setdefault("tour_open", True):
+        tour()
 
 
 # ---------------------------------------------------------------- step 1: details
@@ -534,7 +619,6 @@ def classic_details() -> None:
 
 # ---------------------------------------------------------------- step 1: guided setup ("Jyoti" asks one thing at a time)
 
-GUIDE_NAME = "Jyoti"  # "light", the root of jyotish
 TIME_UNKNOWN_NOTE = ("12:00 noon. The Lagna, the houses and anything based on them may be wrong, and the "
                      "Moon's nakshatra and dasha dates can shift. Planets' signs are usually right.")
 QUESTIONS = 4         # name, date, time, place; card 4 is the review

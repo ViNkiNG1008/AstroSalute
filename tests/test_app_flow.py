@@ -369,5 +369,52 @@ class FlowTests(unittest.TestCase):
         self.assertTrue(self.at.button(key="next-details").disabled)
 
 
+class TourTests(unittest.TestCase):
+    """The first-visit tour: explains the app, never asks for anything."""
+
+    def setUp(self):
+        self.at = AppTest.from_file("../app.py", default_timeout=30)
+        self.at.secrets["APP_PASSWORD"] = ""
+        self.at.run()
+        self.assertFalse(self.at.exception)
+
+    def click(self, key):
+        self.at.button(key=key).click().run()
+        self.assertFalse(self.at.exception, self.at.exception)
+
+    def keys(self):
+        return {b.key for b in self.at.button}
+
+    def test_opens_on_first_visit_and_steps_through(self):
+        at = self.at
+        self.assertIn("Namaste! I'm <b>Jyoti</b>", text_of(at))
+        self.assertEqual(len(at.text_input), 0)  # a tour only: nothing to type
+        self.assertNotIn("tour-back", self.keys())  # no Back on the first step
+        self.click("tour-next")
+        self.assertIn("1 · Your birth details", text_of(at))
+        self.click("tour-back")
+        self.assertIn("Welcome!", text_of(at))
+        for _ in range(5):
+            self.click("tour-next")
+        self.assertIn("Find your way", text_of(at))
+        self.assertNotIn("tour-next", self.keys())
+        self.assertNotIn("tour-skip", self.keys())
+        self.click("tour-begin")  # last step starts the app
+        self.assertIn("Step 1 · Birth details", text_of(at))
+        self.assertNotIn("tour-begin", self.keys())
+
+    def test_skip_closes_and_tour_can_be_reopened(self):
+        at = self.at
+        self.click("tour-next")
+        self.click("tour-skip")
+        self.assertNotIn("tour-next", self.keys())
+        at.run()  # stays closed on later reruns
+        self.assertNotIn("tour-next", self.keys())
+        self.assertIn("Discover your Vedic birth chart", text_of(at))
+        self.click("welcome-tour")  # "Take the tour" opens it again, from the start
+        self.assertIn("Welcome!", text_of(at))
+        self.assertIn("tour-next", self.keys())
+
+
 if __name__ == "__main__":
     unittest.main()
