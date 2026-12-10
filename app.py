@@ -116,7 +116,7 @@ PAGE_CSS = """
 /* Welcome screen */
 .as-hero { text-align: center; margin: 6px 0 22px; }
 .as-hero h2 { font-size: 2.1rem; margin-bottom: 0.4rem; }
-.as-hero p { opacity: 0.8; max-width: 560px; margin: 0 auto; }
+.as-hero p { color: #E4D8EA; max-width: 560px; margin: 0 auto; }
 .as-cards { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; margin: 6px 0 18px; }
 .as-card { flex: 1 1 200px; max-width: 260px; padding: 18px 16px; text-align: center; border-radius: 14px;
            background: rgba(62, 20, 66, 0.72); border: 1px solid #5A2A5E;
@@ -125,9 +125,13 @@ PAGE_CSS = """
 .as-card:nth-child(3) { animation-delay: 0.3s; }
 .as-card .icon { font-size: 2rem; line-height: 1.2; }
 .as-card h4 { margin: 6px 0 4px; color: #E8A33D; }
-.as-card p { font-size: 0.9rem; opacity: 0.8; margin: 0; }
-.as-trust { text-align: center; font-size: 0.85rem; opacity: 0.65; margin: 4px 0 16px; }
+.as-card p { font-size: 0.9rem; color: #E4D8EA; margin: 0; }
+.as-trust { text-align: center; font-size: 0.85rem; color: #D9CBE3; margin: 4px 0 16px; }
 .st-key-welcome-start button { font-size: 1.1rem; padding: 0.55rem 2.4rem; }
+
+/* Small text (captions, hints) in soft lilac instead of faded cream, which looks muddy on plum. */
+[data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p { color: #D9CBE3 !important; }
+[data-testid="stCaptionContainer"] { opacity: 1 !important; }  /* Streamlit also fades captions to 60% */
 
 /* AI reading on a soft, darker plum panel so the sparkles don't sit behind the words. */
 .st-key-reading-text { background: rgba(24, 5, 27, 0.5); border: 1px solid #5A2A5E; border-radius: 14px;
@@ -141,11 +145,11 @@ PAGE_CSS = """
                  animation: lsn-pop 0.5s cubic-bezier(.2,.8,.2,1.1) both; }
 .as-big3 > div:nth-child(2) { animation-delay: 0.1s; }
 .as-big3 > div:nth-child(3) { animation-delay: 0.2s; }
-.as-big3 .label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.65; }
+.as-big3 .label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em; color: #D9CBE3; }
 .as-big3 .main { font-size: 1.35rem; margin: 4px 0 2px; }
 .as-big3 .glyph { color: #E8A33D; font-size: 1.6rem; margin-right: 6px; }
-.as-big3 .small { font-size: 0.8rem; opacity: 0.6; }
-.as-big3 .meaning { font-size: 0.9rem; opacity: 0.85; margin-top: 6px; }
+.as-big3 .small { font-size: 0.8rem; color: #D9CBE3; }
+.as-big3 .meaning { font-size: 0.9rem; color: #E4D8EA; margin-top: 6px; }
 [data-testid="stSidebar"] { background: rgba(34, 8, 38, 0.95); }
 h1 { letter-spacing: 0.02em; }
 
@@ -158,8 +162,8 @@ h1 { letter-spacing: 0.02em; }
 [class*="st-key-nav-"] button:not(:disabled) { cursor: pointer; }
 [class*="st-key-nav-"] button:not(:disabled):hover { background: rgba(232, 163, 61, 0.14); }
 [class*="st-key-nav-"][class*="-now"] button p { color: #E8A33D; font-weight: 700; }
-[class*="st-key-nav-"][class*="-done"] button p { opacity: 0.85; }
-[class*="st-key-nav-"][class*="-todo"] button p { opacity: 0.6; }
+[class*="st-key-nav-"][class*="-done"] button p { color: #E4D8EA; }
+[class*="st-key-nav-"][class*="-todo"] button p { color: #C7B6D3; }
 </style>
 """
 
