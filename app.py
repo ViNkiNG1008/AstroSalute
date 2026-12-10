@@ -86,7 +86,11 @@ PAGE_CSS = """
 .lsn-arrow { stroke-dasharray: 1; stroke-dashoffset: 1; animation: lsn-draw 1.1s ease-in-out 0.4s forwards; }
 [class*="st-key-lesson-card-"] { animation: as-slide-fwd 0.4s cubic-bezier(.2,.7,.2,1) both; }
 /* Keep the lesson one compact card on wide screens instead of spreading edge to edge. */
-[class*="st-key-step-learn-"] { max-width: 960px; }
+[class*="st-key-step-learn-"] { max-width: 1000px; margin-left: auto; margin-right: auto; }
+/* The chart and text sit on a soft plum panel so the background sparkles don't land inside the lesson. */
+[class*="st-key-lesson-card-"] { background: rgba(24, 5, 27, 0.6); border: 1px solid #5A2A5E; border-radius: 16px;
+                                 padding: 22px 26px; }
+@media (max-width: 640px) { [class*="st-key-lesson-card-"] { padding: 14px 12px; } }
 .lsn-svg { display: block; margin: 0 auto; max-width: 400px !important; }
 .as-dots { display: flex; gap: 7px; align-items: center; }
 .as-dots span { width: 9px; height: 9px; border-radius: 50%; background: currentColor; opacity: 0.25;
