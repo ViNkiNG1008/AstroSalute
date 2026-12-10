@@ -11,6 +11,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+from pathlib import Path
 import time as clock
 from datetime import date, datetime, time, timedelta, timezone
 
@@ -152,6 +153,13 @@ PAGE_CSS = """
 .as-big3 .meaning { font-size: 0.9rem; color: #E4D8EA; margin-top: 6px; }
 [data-testid="stSidebar"] { background: rgba(34, 8, 38, 0.95); }
 h1 { letter-spacing: 0.02em; }
+/* Brand: lotus star logo beside the name */
+.as-brand { display: flex; align-items: center; gap: 14px; margin-bottom: 2px; }
+.as-brand svg { width: 54px; height: 54px; flex: none; }
+.as-brand h1 { margin: 0; padding: 0; }
+@media (max-width: 640px) { .as-brand svg { width: 40px; height: 40px; } }
+/* With the sidebar folded, Streamlit repeats the logo in the corner, right above ours: hide that copy. */
+[data-testid="stHeaderLogoContainer"] { display: none; }
 
 /* Progress bar: three clickable steps joined by lines. */
 .st-key-as-progress { margin: 4px 0 18px; }
@@ -167,7 +175,10 @@ h1 { letter-spacing: 0.02em; }
 </style>
 """
 
-st.set_page_config(page_title="AstroSalute", layout="wide")
+LOGO_FILE = Path(__file__).resolve().parent / "static" / "logo.svg"  # the lotus star
+LOGO_SVG = LOGO_FILE.read_text(encoding="utf-8").strip()
+
+st.set_page_config(page_title="AstroSalute", page_icon=str(LOGO_FILE), layout="wide")
 
 
 # ---------------------------------------------------------------- helpers
@@ -853,7 +864,8 @@ def _prepend(first: str, rest):
 
 def main() -> None:
     st.html(PAGE_CSS)
-    st.title("AstroSalute", anchor=False)
+    st.logo(str(LOGO_FILE), size="large")  # sidebar and collapsed-sidebar header
+    st.markdown(f'<div class="as-brand">{LOGO_SVG}<h1>AstroSalute</h1></div>', unsafe_allow_html=True)
     st.caption("Prototype · Vedic birth chart and AI reading from date, time and place of birth")
     if not password_ok():
         return
