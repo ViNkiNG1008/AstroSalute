@@ -237,9 +237,25 @@ class FlowTests(unittest.TestCase):
 
     def test_next_disabled_until_place_given(self):
         self.use_classic_form()
-        self.assertTrue(self.at.button(key="next-details").disabled)
+        button = self.at.button(key="next-details")
+        self.assertTrue(button.disabled)
+        self.assertIn("birth place", button.help)  # a switched-off button says why on hover
         self.fill_details()
-        self.assertFalse(self.at.button(key="next-details").disabled)
+        button = self.at.button(key="next-details")
+        self.assertFalse(button.disabled)
+        self.assertFalse(button.help)
+
+    def test_switched_off_buttons_explain_why(self):
+        at = self.at
+        self.click("setup-next-0")
+        self.click("setup-next-1")
+        self.click("setup-next-2")
+        place_next = at.button(key="setup-next-3")
+        self.assertTrue(place_next.disabled)
+        self.assertIn("pick it from the list", place_next.help)
+        charts = next(b for b in at.button if b.key and b.key.startswith("nav-charts"))
+        self.assertTrue(charts.disabled)
+        self.assertEqual(charts.help, "Finish your birth details first")
 
     def test_yes_path_details_choice_charts_reading(self):
         self.fill_details()

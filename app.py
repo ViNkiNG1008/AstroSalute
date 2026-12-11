@@ -170,6 +170,9 @@ PAGE_CSS = """
                                 background: rgba(62, 20, 66, 0.8); border: 1px solid #5A2A5E;
                                 animation: setup-pop 0.5s cubic-bezier(.2,.9,.3,1.25) both; }
 .st-key-setup-classic { max-width: 540px; margin: 6px auto 0; display: flex; justify-content: center; }
+/* Switched-off buttons already look faded; show the normal arrow, not the "not allowed" cross.
+   A hover hint says why each one is off. */
+button:disabled, button:disabled * { cursor: default !important; }
 /* First-visit tour: a game-style window. */
 /* Centred on screen (Streamlit puts dialogs near the top). */
 [data-testid="stDialog"]:has([class*="st-key-tour-card-"]) { background: rgba(14, 3, 17, 0.45) !important;
@@ -401,7 +404,7 @@ def progress_bar(step: str) -> None:
             st.button(
                 f"{mark} {label}", key=f"nav-{target}-{state}", type="tertiary",
                 disabled=i > 0 and not can_go_on,
-                help=None if i == 0 or can_go_on else "Enter a birth place first",
+                help=None if i == 0 or can_go_on else "Finish your birth details first",
                 **action,
             )
 
@@ -613,6 +616,7 @@ def classic_details() -> None:
     collected = inputs_from_form() if found else None
     st.button(
         "Next →", type="primary", key="next-details", disabled=collected is None,
+        help="Enter a birth place (or coordinates) first" if collected is None else None,
         on_click=submit_details, args=(collected,),
     )
     if collected is None:
@@ -710,6 +714,7 @@ def guided_setup() -> None:
             with st.container(horizontal=True, horizontal_alignment="distribute"):
                 st.button("← Back", key="setup-back-3", on_click=set_card, args=(2,))
                 st.button("Continue →", type="primary", key="setup-next-3", disabled=not found,
+                          help=None if found else "Type your birth place and pick it from the list first",
                           on_click=set_card, args=(4,))
         else:
             collected = inputs_from_form()
@@ -728,7 +733,7 @@ def guided_setup() -> None:
             timezone_fields()
             with st.container(horizontal=True, horizontal_alignment="center"):
                 st.button("Reveal my chart ✦", type="primary", key="setup-reveal", disabled=collected is None,
-                          on_click=reveal_chart)
+                          help="Add your birth place first" if collected is None else None, on_click=reveal_chart)
     st.button("Prefer one page? Use the classic form", key="setup-classic", type="tertiary",
               on_click=lambda: st.session_state.update(classic_form=True))
 
@@ -1083,8 +1088,9 @@ def reading_section(chart: Chart, time_unknown: bool = False) -> None:
     # A saved reading is shown again only if nothing it depends on has changed.
     key = (chart.birth_utc, chart.latitude, chart.longitude, chart.ayanamsa_name,
            chart.node_type, provider, simple, topic, language, question.strip())
-    clicked = st.button("Generate reading", type="primary", key="generate-reading",
-                        disabled=topic == "question" and not question.strip())
+    needs_question = topic == "question" and not question.strip()
+    clicked = st.button("Generate reading", type="primary", key="generate-reading", disabled=needs_question,
+                        help="Type your question first" if needs_question else None)
 
     if not clicked:
         saved = st.session_state.get("reading")
