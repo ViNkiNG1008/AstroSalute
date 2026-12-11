@@ -171,9 +171,13 @@ PAGE_CSS = """
                                 animation: setup-pop 0.5s cubic-bezier(.2,.9,.3,1.25) both; }
 .st-key-setup-classic { max-width: 540px; margin: 6px auto 0; display: flex; justify-content: center; }
 /* First-visit tour: a game-style window. */
-[data-testid="stDialog"]:has([class*="st-key-tour-card-"]) { background: rgba(14, 3, 17, 0.72) !important; }
+/* Centred on screen (Streamlit puts dialogs near the top). */
+[data-testid="stDialog"]:has([class*="st-key-tour-card-"]) { background: rgba(14, 3, 17, 0.45) !important;
+                                                              align-items: center !important; }
+/* The window itself is 50% see-through; a light blur keeps the text easy to read. */
 [data-testid="stDialog"] > div:has([class*="st-key-tour-card-"]) {
-  background: radial-gradient(120% 90% at 50% 0%, #4A1A50 0%, #2A0B2E 70%) !important;
+  background: radial-gradient(120% 90% at 50% 0%, rgba(74, 26, 80, 0.5) 0%, rgba(42, 11, 46, 0.5) 70%) !important;
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
   border: 1px solid rgba(232, 163, 61, 0.55) !important; border-radius: 22px !important;
   box-shadow: 0 0 0 4px rgba(232, 163, 61, 0.08), 0 18px 60px rgba(0, 0, 0, 0.55), 0 0 40px rgba(232, 163, 61, 0.18) !important;
 }
@@ -493,9 +497,9 @@ def tour() -> None:
         if i > 0:
             st.button("← Back", key="tour-back", on_click=tour_move, args=(-1,))
         if last:
+            # Only closes the tour: the user stays on the welcome page and presses Start when ready.
             if st.button("Let's begin ✦", key="tour-begin", type="primary"):
                 close_tour()
-                go("details")
                 st.rerun()
         else:
             st.button("Next →", key="tour-next", type="primary", on_click=tour_move, args=(1,))

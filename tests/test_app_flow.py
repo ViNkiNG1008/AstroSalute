@@ -399,9 +399,12 @@ class TourTests(unittest.TestCase):
         self.assertIn("Find your way", text_of(at))
         self.assertNotIn("tour-next", self.keys())
         self.assertNotIn("tour-skip", self.keys())
-        self.click("tour-begin")  # last step starts the app
-        self.assertIn("Step 1 · Birth details", text_of(at))
+        self.click("tour-begin")  # last step only closes the tour; Start stays the user's choice
         self.assertNotIn("tour-begin", self.keys())
+        self.assertIn("Discover your Vedic birth chart", text_of(at))
+        self.assertNotIn("Step 1 · Birth details", text_of(at))
+        self.click("welcome-start")
+        self.assertIn("Step 1 · Birth details", text_of(at))
 
     def test_skip_closes_and_tour_can_be_reopened(self):
         at = self.at
