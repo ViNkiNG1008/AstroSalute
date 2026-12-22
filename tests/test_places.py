@@ -56,6 +56,28 @@ class SearchTests(unittest.TestCase):
     def test_india_first_for_short_queries(self):
         self.assertTrue(all(name.endswith("India") for name in names("Lon")))
 
+    def test_district_towns_without_population_are_included_and_ranked_first(self):
+        # GeoNames has no population for Ballia (UP), so it was once missing from the list.
+        self.assertEqual(names("Ballia", 2), ["Ballia, Uttar Pradesh, India",
+                                              "Ballia, Begusarai district, Bihar, India"])
+        ballia = search("Ballia")[0]
+        self.assertAlmostEqual(ballia.latitude, 25.76, places=1)
+        self.assertAlmostEqual(ballia.longitude, 84.15, places=1)
+        self.assertEqual(names("बलिया", 1), ["Ballia, Uttar Pradesh, India"])
+        for town in ("Kurukshetra", "Bara Banki"):
+            self.assertTrue(names(town, 1)[0].startswith(town), town)
+
+    def test_state_typed_without_a_comma(self):
+        for query in ("Ballia Uttar Pradesh", "ballia up", "Ballia UP", "Ballia, UP", "Ballia Utt"):
+            self.assertEqual(names(query, 1), ["Ballia, Uttar Pradesh, India"], query)
+        self.assertEqual(names("Ballia Bihar", 1), ["Ballia, Begusarai district, Bihar, India"])
+        self.assertEqual(names("Patna Bihar", 1), ["Patna, Bihar, India"])
+        self.assertEqual(names("Navi Mumbai", 1), ["Navi Mumbai, Thane district, Maharashtra, India"])
+
+    def test_spaces_inside_a_name_do_not_matter(self):
+        self.assertEqual(names("Barabanki", 1), ["Bara Banki, Uttar Pradesh, India"])
+        self.assertTrue(names("Ram Nagar", 1)[0].startswith("Ramnagar"))
+
     def test_too_short_or_unknown_gives_nothing(self):
         self.assertEqual(search("v"), [])
         self.assertEqual(search(""), [])
